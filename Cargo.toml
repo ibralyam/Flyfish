@@ -1,0 +1,16 @@
+[package]
+name = "flyfish"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+[dependencies]
+shakmaty = "=0.27.3"
+serde_json = "1"
+flate2 = "1"
+[features]
+embed = []
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

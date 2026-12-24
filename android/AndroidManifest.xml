@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.flyfish.engine">
+    <application android:label="FlyFish Chess" android:extractNativeLibs="true" android:allowBackup="false">
+        <activity android:name="android.app.Activity" android:exported="true">
+            <intent-filter>
+                <action android:name="intent.chess.provider.ENGINE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="chess.provider.engine.authority" android:value="io.github.flyfish.engine.provider" />
+        </activity>
+        <provider android:name=".EngineProvider" android:authorities="io.github.flyfish.engine.provider" android:exported="true" />
+    </application>
+</manifest>
