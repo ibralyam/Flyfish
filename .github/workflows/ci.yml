@@ -1,0 +1,127 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: cesp99/fly-chess
+          ref: 3c83567dfb6fa71cecc1556c75f17c8bb38fd5cf
+          path: upstream
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build --release --locked
+      - run: node parity.mjs upstream
+      - run: python3 uci_test.py synth0
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify weights
+        run: |
+          mkdir model && cd model
+          base=https://huggingface.co/cesp99/fly-chess/resolve/main/web
+          curl -fLO --retry 3 $base/brain.json
+          curl -fLO --retry 3 $base/brain.flyb.gz
+          sha256sum -c ../model.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: model/*
+  build:
+    needs: [test, model]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, linker: rust-lld }
+          - { target: i686-unknown-linux-musl, os: ubuntu-latest, linker: rust-lld }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, linker: rust-lld }
+          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, linker: rust-lld }
+          - { target: riscv64gc-unknown-linux-gnu, os: ubuntu-latest, linker: riscv64-linux-gnu-gcc, apt: gcc-riscv64-linux-gnu }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: aarch64-linux-android, os: ubuntu-latest, android: aarch64-linux-android24-clang }
+          - { target: armv7-linux-androideabi, os: ubuntu-latest, android: armv7a-linux-androideabi24-clang }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: model
+      - run: rustup target add ${{ matrix.target }}
+      - if: matrix.apt
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
+      - name: Select linker
+        if: matrix.linker || matrix.android
+        shell: bash
+        run: |
+          key=CARGO_TARGET_$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')_LINKER
+          linker='${{ matrix.linker }}'
+          if [ -n '${{ matrix.android }}' ]; then
+            linker="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.android }}"
+          fi
+          echo "$key=$linker" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked --features embed --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir dist
+          ext=''
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
+          cp target/${{ matrix.target }}/release/flyfish$ext dist/flyfish-${{ matrix.target }}$ext
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flyfish-${{ matrix.target }}
+          path: dist/*
+  apk:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { abi: arm64-v8a, target: aarch64-linux-android }
+          - { abi: armeabi-v7a, target: armv7-linux-androideabi }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: flyfish-${{ matrix.target }}
+          path: engine
+      - run: bash android/build.sh ${{ matrix.abi }} engine/flyfish-${{ matrix.target }} dist/flyfish-${{ matrix.abi }}.apk
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flyfish-apk-${{ matrix.abi }}
+          path: dist/*
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: flyfish-*
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
