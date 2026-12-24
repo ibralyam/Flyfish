@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<engines>
+    <engine name="FlyFish" filename="libflyfish.so" target="arm64-v8a|armeabi-v7a" />
+</engines>
