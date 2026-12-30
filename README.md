@@ -1,77 +1,37 @@
 # FlyFish
 
-A UCI chess engine in Rust, ported from [cesp99/fly-chess](https://github.com/cesp99/fly-chess) (MIT, Carlo Esposito).
-
-## Supported targets
-
-| OS | Architectures |
-|---|---|
-| Linux | x86_64, i686, aarch64, armv7, riscv64 |
-| Windows | x86_64, aarch64 |
-| macOS | x86_64, aarch64 |
-| Android | aarch64, armv7 |
-
-## Build
-
-    cargo build --release --locked
-
-GitHub Actions builds every target. Push a `v*` tag to publish a release.
-
-## Model
-
-Release binaries contain the weights. Nothing else to download.
-
-To embed them in your own build, put `brain.json` and `brain.flyb.gz` from
-[Hugging Face](https://huggingface.co/cesp99/fly-chess/tree/main/web) into `model/`, then run:
-
-    cargo build --release --locked --features embed
-
-A `model` folder next to the binary, or a folder given as the first argument, overrides the built-in weights.
-
-## Usage
-
-Add the binary as a UCI engine in your chess GUI.
+A chess engine and Android app driven by the fruit fly connectome. The Rust engine started as a port of
+[cesp99/fly-chess](https://github.com/cesp99/fly-chess) (MIT, Carlo Esposito).
 
 ## Android
 
-1. Install `flyfish-arm64-v8a.apk` (or `armeabi-v7a` for 32-bit phones) from Releases.
-2. Open DroidFish, then Manage Chess Engines, and select FlyFish.
+Install `flyfish-arm64-v8a.apk` (or `armeabi-v7a` for 32-bit phones) from Releases.
+Open FlyFish to play against the fly. DroidFish also lists it under Manage Chess Engines.
 
-The APK uses the Open Exchange engine interface.
+The app has play, watch, undo, move review, board marks, a brain view you can swipe to rotate, and an NNUE switch.
+Training and missions stay in FlyLab on Windows.
 
-### Signing
+## Signing
 
-To let updates install over each other, create one key and add two repository secrets:
+Releases need the secrets `KEYSTORE_BASE64` and `KEYSTORE_PASSWORD`. Keep the same key so updates install over each other.
 
-    keytool -genkeypair -keystore flyfish.jks -alias flyfish -keyalg RSA -keysize 2048 -validity 10000
-    base64 -w0 flyfish.jks
+## Desktop
 
-`KEYSTORE_BASE64` is the output of the second command. `KEYSTORE_PASSWORD` is the password you chose.
-
-## Test
-
-    git clone https://github.com/cesp99/fly-chess ../fly-chess
-    cargo build --release
-    node parity.mjs ../fly-chess
-
-The test uses synthetic random weights and compares against the JavaScript engine.
+Download the binary for your system and add it as a UCI engine. Weights are built in.
 
 ## Options
 
-| Name | Default | Meaning |
-|---|---|---|
-| Threads | up to 4 | Threads used by the network |
-| Guard | 4 | Depth of the classical alpha-beta check on top of the network, 0 to 6 |
-| Ponder | false | Think on the opponent's time |
+`Threads`, `Guard` (0 to 6, tactical check), `NNUE`, `Ponder`, `EvalFile`.
 
-Set `Guard` to 0 to play with the fly network and tree search only.
+## Using your own brain
 
-## References
+Create a release tagged `model` and attach `final.zip` containing `best4/brain.json`, `best4/brain.flyb`
+and `nnue.bin`. Without it the build uses the original cesp99 weights.
 
-- Engine and weights: [cesp99/fly-chess](https://github.com/cesp99/fly-chess)
-- Protocol: [UCI specification](https://gist.github.com/DOBRO/2592c6dad754ba67e6dcaec8c90165bf)
+## Releases
+
+Every push to `main` publishes a new minor version and refreshes `latest`.
 
 ## License
 
-- Code: MIT.
-- FlyWire data: CC BY-NC 4.0 (non-commercial).
+Code: MIT. FlyWire data and weights: CC BY-NC 4.0, non-commercial.
