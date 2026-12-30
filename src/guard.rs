@@ -1,3 +1,5 @@
+use crate::nnue::Nnue;
+use std::{sync::atomic::{AtomicU64, Ordering}, time::Instant};
 use shakmaty::{Chess, Color, Move, Position, Role};
 
 const MATE: i32 = 30_000;
@@ -6,7 +8,8 @@ fn worth(role: Role) -> i32 {
     match role { Role::Pawn => 100, Role::Knight => 320, Role::Bishop => 330, Role::Rook => 500, Role::Queen => 900, Role::King => 0 }
 }
 
-pub fn evaluate(p: &Chess) -> i32 {
+pub fn evaluate(p: &Chess, net: Option<&Nnue>) -> i32 {
+    let learned = net.map(|n| n.evaluate(p));
     let board = p.board();
     let phase: i32 = board.occupied().into_iter().filter_map(|s| board.piece_at(s)).map(|pc| match pc.role {
         Role::Knight | Role::Bishop => 1, Role::Rook => 2, Role::Queen => 4, _ => 0 }).sum::<i32>().min(24);
@@ -27,18 +30,18 @@ pub fn evaluate(p: &Chess) -> i32 {
         let value = worth(piece.role) + place;
         score += if piece.color == p.turn() { value } else { -value };
     }
-    score
+    learned.map_or(score, |l| (l.clamp(-3000, 3000) + score) / 2)
 }
 
 fn order(m: &Move) -> i32 {
     m.capture().map_or(0, |c| 10 * worth(c) - worth(m.role()) / 10) + m.promotion().map_or(0, worth)
 }
 
-pub fn search(p: &Chess, depth: i32, mut alpha: i32, beta: i32, ply: i32) -> i32 {
+pub fn search(p: &Chess, depth: i32, mut alpha: i32, beta: i32, ply: i32, net: Option<&Nnue>) -> i32 {
     let check = p.is_check();
     let quiet = depth <= 0 && (!check || ply >= 12);
     if quiet {
-        let stand = evaluate(p);
+        let stand = evaluate(p, net);
         if stand >= beta || ply >= 12 { return stand; }
         alpha = alpha.max(stand);
     }
@@ -50,22 +53,31 @@ pub fn search(p: &Chess, depth: i32, mut alpha: i32, beta: i32, ply: i32) -> i32
     for m in &moves {
         let mut q = p.clone();
         q.play_unchecked(m);
-        let score = -search(&q, depth - 1, -beta, -alpha, ply + 1);
+        let score = -search(&q, depth - 1, -beta, -alpha, ply + 1, net);
         if score >= beta { return score; }
         alpha = alpha.max(score);
     }
     alpha
 }
 
-pub fn verify(p: &Chess, moves: &[Move], seen: &[String], depth: i32) -> Vec<f32> {
-    let mut best = -MATE;
-    let scores: Vec<i32> = moves.iter().map(|m| {
-        let mut q = p.clone();
-        q.play_unchecked(m);
-        let repeated = seen.contains(&crate::key(&q));
-        let score = if repeated { 0 } else { -search(&q, depth - 1, -MATE, -(best - 300).max(-MATE), 1) };
-        best = best.max(score);
-        score
-    }).collect();
+pub static ALLOWANCE_MS: AtomicU64 = AtomicU64::new(1000);
+
+pub fn verify(p: &Chess, moves: &[Move], seen: &[String], depth: i32, net: Option<&Nnue>) -> Vec<f32> {
+    let start = Instant::now();
+    let allowance = u128::from(ALLOWANCE_MS.load(Ordering::Relaxed));
+    let mut scores = vec![0; moves.len()];
+    for level in 1..=depth {
+        if level > 2 && start.elapsed().as_millis() * 6 > allowance { break; }
+        let mut best = -MATE;
+        scores = moves.iter().map(|m| {
+            let mut q = p.clone();
+            q.play_unchecked(m);
+            let repeated = seen.contains(&crate::key(&q));
+            let score = if repeated { 0 } else { -search(&q, level - 1, -MATE, -(best - 300).max(-MATE), 1, net) };
+            best = best.max(score);
+            score
+        }).collect();
+    }
+    let best = scores.iter().copied().max().unwrap_or(0);
     scores.iter().map(|&s| ((s - best) as f32 / 40.0).max(-12.0)).collect()
 }
