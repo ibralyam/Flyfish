@@ -1,0 +1,25 @@
+name: model-release
+on:
+  push:
+    paths: ['model-parts/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: model-release
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Join parts and check the archive
+        run: |
+          cat model-parts/final.zip.* > final.zip
+          python3 -m zipfile -l final.zip | grep -E 'best4/brain.json|best4/brain.flyb|nnue.bin'
+      - name: Publish release tagged model
+        run: |
+          gh release delete model --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create model final.zip --target "$GITHUB_SHA" --title model \
+            --notes "Weights for FlyFish: best4/brain.json, best4/brain.flyb and nnue.bin. Used by model.sh." --latest=false
