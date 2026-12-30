@@ -2,126 +2,118 @@ name: ci
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: ci-${{ github.ref }}
+env:
+  GH_TOKEN: ${{ github.token }}
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           repository: cesp99/fly-chess
           ref: 3c83567dfb6fa71cecc1556c75f17c8bb38fd5cf
           path: upstream
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - run: cargo build --release --locked
       - run: node parity.mjs upstream
       - run: python3 uci_test.py synth0
-  model:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download and verify weights
+      - id: version
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
-          mkdir model && cd model
-          base=https://huggingface.co/cesp99/fly-chess/resolve/main/web
-          curl -fLO --retry 3 $base/brain.json
-          curl -fLO --retry 3 $base/brain.flyb.gz
-          sha256sum -c ../model.sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: model
-          path: model/*
-  build:
-    needs: [test, model]
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          version=$(git tag --points-at HEAD | grep -E "$pattern" | sort -V | tail -1 || true)
+          if [ -z "$version" ]; then
+            last=$(git tag | grep -E "$pattern" | sort -V | tail -1 || true)
+            if [ -z "$last" ]; then
+              version=v0.1.0
+            else
+              IFS=. read -r major minor _ <<< "${last#v}"
+              version=v$major.$((minor + 1)).0
+            fi
+          fi
+          gh release view "$version" >/dev/null 2>&1 || gh release create "$version" --target "$GITHUB_SHA" --title "$version" --generate-notes --latest=false
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+  desktop:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, linker: rust-lld }
-          - { target: i686-unknown-linux-musl, os: ubuntu-latest, linker: rust-lld }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, linker: rust-lld }
-          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, linker: rust-lld }
-          - { target: riscv64gc-unknown-linux-gnu, os: ubuntu-latest, linker: riscv64-linux-gnu-gcc, apt: gcc-riscv64-linux-gnu }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-pc-windows-msvc, os: windows-latest }
           - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: aarch64-linux-android, os: ubuntu-latest, android: aarch64-linux-android24-clang }
-          - { target: armv7-linux-androideabi, os: ubuntu-latest, android: armv7a-linux-androideabi24-clang }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: model
-          path: model
       - run: rustup target add ${{ matrix.target }}
-      - if: matrix.apt
-        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
-      - name: Select linker
-        if: matrix.linker || matrix.android
+      - shell: bash
+        run: bash model.sh
+      - name: Build
         shell: bash
         run: |
-          key=CARGO_TARGET_$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')_LINKER
-          linker='${{ matrix.linker }}'
-          if [ -n '${{ matrix.android }}' ]; then
-            linker="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.android }}"
+          if [ -n '${{ matrix.linker }}' ]; then
+            export CARGO_TARGET_$(echo '${{ matrix.target }}' | tr 'a-z-' 'A-Z_')_LINKER='${{ matrix.linker }}'
           fi
-          echo "$key=$linker" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked --features embed --target ${{ matrix.target }}
-      - name: Package
+          cargo build --release --locked --features embed --target ${{ matrix.target }}
+      - name: Upload
+        if: needs.test.outputs.version
         shell: bash
         run: |
-          mkdir dist
           ext=''
           if [ "$RUNNER_OS" = Windows ]; then ext=.exe; fi
-          cp target/${{ matrix.target }}/release/flyfish$ext dist/flyfish-${{ matrix.target }}$ext
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flyfish-${{ matrix.target }}
-          path: dist/*
-  apk:
-    needs: build
+          cp target/${{ matrix.target }}/release/flyfish$ext flyfish-${{ matrix.target }}$ext
+          gh release upload ${{ needs.test.outputs.version }} flyfish-${{ matrix.target }}$ext --clobber
+  android:
+    needs: test
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - { abi: arm64-v8a, target: aarch64-linux-android }
-          - { abi: armeabi-v7a, target: armv7-linux-androideabi }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: flyfish-${{ matrix.target }}
-          path: engine
-      - run: bash android/build.sh ${{ matrix.abi }} engine/flyfish-${{ matrix.target }} dist/flyfish-${{ matrix.abi }}.apk
+      - name: Require signing key for releases
+        if: needs.test.outputs.version
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: test -n "$KEYSTORE_BASE64" || { echo "::error::Add the KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets"; exit 1; }
+      - run: bash model.sh
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi
+      - name: Build engines and APKs
         env:
           VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: ${{ needs.test.outputs.version }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flyfish-apk-${{ matrix.abi }}
-          path: dist/*
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, apk]
+        run: |
+          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android24-clang
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=$bin/armv7a-linux-androideabi24-clang
+          for pair in arm64-v8a:aarch64-linux-android armeabi-v7a:armv7-linux-androideabi; do
+            abi=${pair%:*}
+            target=${pair#*:}
+            cargo build --release --locked --features embed --target $target
+            bash android/build.sh $abi target/$target/release/flyfish dist/flyfish-$abi.apk
+            cp target/$target/release/flyfish dist/flyfish-$target
+          done
+      - if: needs.test.outputs.version
+        run: gh release upload ${{ needs.test.outputs.version }} dist/flyfish-* --clobber --repo "$GITHUB_REPOSITORY"
+  latest:
+    needs: [test, desktop, android]
+    if: needs.test.outputs.version
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          pattern: flyfish-*
-          merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@v4
+      - run: |
+          gh release download ${{ needs.test.outputs.version }} -D dist
+          gh release delete latest --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create latest dist/* --target "$GITHUB_SHA" --title latest --notes "Same build as ${{ needs.test.outputs.version }}." --latest
