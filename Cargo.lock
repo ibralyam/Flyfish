@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "flyfish"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "serde_json",
