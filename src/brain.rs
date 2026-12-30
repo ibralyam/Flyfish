@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::{collections::HashMap, fs, io::Read, path::Path};
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
-pub struct Brain { pub threads: usize, h: Value, f: HashMap<String, Vec<f32>>, i: HashMap<String, Vec<usize>> }
+pub struct Brain { pub threads: usize, last: std::sync::Mutex<Vec<f32>>, sell: Sell, h: Value, f: HashMap<String, Vec<f32>>, i: HashMap<String, Vec<usize>> }
 
 fn half(u: u16) -> f32 {
     let s = if u & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -48,7 +48,11 @@ impl Brain {
                 _ => return Err("unknown dtype".into()),
             }
         }
-        Ok(Brain { threads: std::thread::available_parallelism().map_or(1, |n| n.get()).min(4), h, f, i })
+        let ptr: &Vec<usize> = i.get("csr_indptr").ok_or("indptr")?;
+        let col: &Vec<usize> = i.get("csr_indices").ok_or("indices")?;
+        let w: &Vec<f32> = f.get("w").ok_or("w")?;
+        let sell = Sell::new(ptr, col, w)?;
+        Ok(Brain { last: Default::default(), sell, threads: std::thread::available_parallelism().map_or(1, |n| n.get()).min(4), h, f, i })
     }
     fn f(&self, n: &str) -> &[f32] { self.f.get(n).map_or(&[], |v| v) }
     fn i(&self, n: &str) -> &[usize] { self.i.get(n).map_or(&[], |v| v) }
@@ -66,14 +70,52 @@ impl Brain {
         }
     }
 
-    pub fn forward(&self, x: &[f32]) -> (Vec<f32>, f32) {
-        let (ptr, col, w, alpha) = (self.i("csr_indptr"), self.i("csr_indices"), self.f("w"), self.f("alpha"));
+    pub fn glow(&self, width: usize, height: usize, yaw: f32) -> Vec<u8> {
+        let (xyz, h) = (self.f("positions"), self.last.lock().map(|v| v.clone()).unwrap_or_default());
+        if h.is_empty() || xyz.len() < h.len() * 3 { return Vec::new(); }
+        let range = |a: usize| xyz.iter().skip(a).step_by(3).fold((f32::MAX, f32::MIN), |r, &v| (r.0.min(v), r.1.max(v)));
+        let mut axes = [0, 1, 2];
+        axes.sort_by(|&a, &b| (range(b).1 - range(b).0).total_cmp(&(range(a).1 - range(a).0)));
+        let (rx, ry) = (range(axes[0]), range(axes[1]));
+        let (mut sum, mut count) = (vec![0f32; width * height], vec![0f32; width * height]);
+        let rz = range(axes[2]);
+        let unit = (rx.1 - rx.0).max(1e-6);
+        let (sin, cos) = yaw.sin_cos();
+        for (i, &v) in h.iter().enumerate() {
+            let across = (xyz[i * 3 + axes[0]] - (rx.0 + rx.1) / 2.0) / unit * cos + (xyz[i * 3 + axes[2]] - (rz.0 + rz.1) / 2.0) / unit * sin;
+            let px = ((across * 0.9 + 0.5).clamp(0.0, 1.0) * (width - 1) as f32) as usize;
+            let py = ((xyz[i * 3 + axes[1]] - ry.0) / (ry.1 - ry.0 + 1e-6) * (height - 1) as f32) as usize;
+            sum[py * width + px] += v;
+            count[py * width + px] += 1.0;
+        }
+        sum.iter().zip(&count).map(|(&s, &c)| if c == 0.0 { 0 } else { (((1.0 + 10.0 * s / c).ln() / 2.5).clamp(0.02, 1.0) * 255.0) as u8 }).collect()
+    }
+
+    pub fn choose(&self, x: &[f32], wanted: &[usize]) -> (Vec<f32>, f32) {
+        let (policy, value, _) = self.run(x, Some(wanted));
+        (policy, value)
+    }
+
+    pub fn think(&self, x: &[f32]) -> (Vec<f32>, f32, Vec<f32>) {
+        self.run(x, None)
+    }
+
+    fn run(&self, x: &[f32], wanted: Option<&[usize]>) -> (Vec<f32>, f32, Vec<f32>) {
+        let (ptr, alpha, sell) = (self.i("csr_indptr"), self.f("alpha"), &self.sell);
         let n = ptr.len() - 1;
         let mut base = self.f("bias").to_vec();
         if self.h["sensory_input"].as_bool() != Some(false) && !self.f("w_in").is_empty() {
             for (k, row) in self.f("w_in").chunks(x.len()).enumerate() {
                 let t = self.i("input_idx")[k];
                 base[t] = (base[t] as f64 + dot(row, x, self.f("b_in")[k])) as f32;
+            }
+        }
+        let w_el = self.f("w_el");
+        if !w_el.is_empty() {
+            let e = crate::elements::elements(x);
+            for (k, row) in w_el.chunks(crate::elements::SIZE).enumerate() {
+                let t = self.i("input_idx")[k];
+                base[t] = (base[t] as f64 + dot(row, &e, 0.0)) as f32;
             }
         }
         let ret = self.i("retina_idx");
@@ -92,46 +134,92 @@ impl Brain {
         let gated = self.h["neuromod"].as_bool() == Some(true) && !mc.is_empty();
         let name = self.h["activation"].as_str().unwrap_or("relu");
         let (mut h, mut h2, mut feat) = (vec![0f32; n], vec![0f32; n], Vec::new());
+        let saturate = name == "satrelu";
+        let sat = self.h["activation_sat"].as_f64().unwrap_or(10.0) as f32;
+        let mut fresh = vec![0f32; n];
         for t in 1..=steps {
-            let size = n.div_ceil(self.threads.max(1));
-            let step = |start: usize, out: &mut [f32]| for (k, o) in out.iter_mut().enumerate() {
-                let i = start + k;
-                let mut s = if gated { 0.0 } else { base[i] };
-                let (from, to) = (ptr[i], ptr[i + 1]);
-                for (&weight, &source) in w[from..to].iter().zip(&col[from..to]) { s += weight * h[source]; }
-                let mut s = s as f64;
-                if gated {
-                    if mp[i] < mp[i + 1] { s *= 1.0 + (mp[i]..mp[i + 1]).fold(0.0, |m, e| m + mw[e] as f64 * h[mc[e]] as f64).tanh(); }
-                    s += base[i] as f64;
+            let step = |first: usize, out: &mut [f32]| for (k, slot) in out.chunks_mut(LANES).enumerate() {
+                let c = first + k;
+                let mut sums = [0f32; LANES];
+                let range = sell.start[c]..sell.start[c + 1];
+                for (wt, src) in sell.w[range.clone()].chunks_exact(LANES).zip(sell.col[range].chunks_exact(LANES)) {
+                    for l in 0..LANES { sums[l] += wt[l] * unsafe { *h.get_unchecked(src[l] as usize) }; }
                 }
-                let a = alpha[if alpha.len() == n { i } else { 0 }];
-                *o = (1.0 - a) * h[i] + a * self.act(name, s) as f32;
+                for (l, o) in slot.iter_mut().enumerate() {
+                    let i = sell.order[c * LANES + l] as usize;
+                    let mut s = (if gated { sums[l] } else { sums[l] + base[i] }) as f64;
+                    if gated {
+                        if mp[i] < mp[i + 1] { s *= 1.0 + (mp[i]..mp[i + 1]).fold(0.0, |m, e| m + mw[e] as f64 * h[mc[e]] as f64).tanh(); }
+                        s += base[i] as f64;
+                    }
+                    let a = alpha[if alpha.len() == n { i } else { 0 }];
+                    let fired = if !saturate { self.act(name, s) as f32 } else if s > 0.0 { sat * tanh(s as f32 / sat) } else { 0.0 };
+                    *o = (1.0 - a) * h[i] + a * fired;
+                }
             };
             if self.threads > 1 {
-                std::thread::scope(|scope| for (c, out) in h2.chunks_mut(size).enumerate() { let step = &step; scope.spawn(move || step(c * size, out)); });
+                std::thread::scope(|scope| {
+                    let chunks = sell.start.len() - 1;
+                    let (mut rest, mut first) = (&mut fresh[..], 0);
+                    for part in 1..=self.threads {
+                        let end = if part == self.threads { chunks } else { sell.start.partition_point(|&e| e < sell.col.len() * part / self.threads).clamp(first, chunks) };
+                        let (out, tail) = std::mem::take(&mut rest).split_at_mut((end * LANES).min(n) - (first * LANES).min(n));
+                        let (step, from) = (&step, first);
+                        scope.spawn(move || step(from, out));
+                        (rest, first) = (tail, end);
+                    }
+                });
             } else {
-                step(0, &mut h2);
+                step(0, &mut fresh);
             }
+            for (&i, &v) in sell.order.iter().zip(&fresh) { h2[i as usize] = v; }
             std::mem::swap(&mut h, &mut h2);
             if read.contains(&t) { feat.extend(self.i("output_idx").iter().map(|&j| h[j])); }
         }
+        if let Ok(mut last) = self.last.lock() { last.clone_from(&h); }
         let cen: Vec<f32> = self.i("central_idx").iter().map(|&j| h[j]).collect();
         if self.h["central_dim"].as_u64().unwrap_or(0) > 0 {
             for (c, row) in self.f("central_w").chunks(cen.len()).enumerate() { feat.push(dot(row, &cen, self.f("central_b")[c]) as f32); }
         }
         let k = feat.len();
-        let policy = self.f("policy_w").chunks(k).zip(self.f("policy_b")).map(|(r, &b)| dot(r, &feat, b) as f32).collect();
+        let (pw, pb) = (self.f("policy_w"), self.f("policy_b"));
+        let ids: Vec<usize> = wanted.map_or_else(|| (0..pb.len()).collect(), <[usize]>::to_vec);
+        let mut policy = vec![0f32; pb.len()];
+        for &i in &ids { policy[i] = dot(&pw[i * k..][..k], &feat, pb[i]) as f32; }
+        if !self.f("cortex_w1").is_empty() {
+            let board = self.f("cortex_wx");
+            let seen = if self.f("cortex_wa").is_empty() { Vec::new() } else { attacked(x) };
+            let hidden: Vec<f32> = self.f("cortex_w1").chunks(k).zip(self.f("cortex_b1")).enumerate().map(|(c, (r, &b))| {
+                let v = dot(r, &feat, b) as f32;
+                let v = if board.is_empty() { v } else { dot(&board[c * x.len()..][..x.len()], x, v) as f32 };
+                let v = if seen.is_empty() { v } else { dot(&self.f("cortex_wa")[c * seen.len()..][..seen.len()], &seen, v) as f32 };
+                v.max(0.0)
+            }).collect();
+            let size = hidden.len();
+            for &i in &ids { policy[i] = dot(&self.f("cortex_w2")[i * size..][..size], &hidden, policy[i]) as f32; }
+            let (wq, wk) = (self.f("fromto_q"), self.f("fromto_k"));
+            if !wq.is_empty() {
+                let d = wq.len() / size / 64;
+                let project = |m: &[f32], square: usize| -> Vec<f32> { m[square * d * size..][..d * size].chunks(size).map(|r| dot(r, &hidden, 0.0) as f32).collect() };
+                let (mut q, mut key) = (vec![None; 64], vec![None; 64]);
+                for &i in ids.iter().filter(|&&i| i < 4096) {
+                    let from = q[i / 64].get_or_insert_with(|| project(wq, i / 64));
+                    let to = key[i % 64].get_or_insert_with(|| project(wk, i % 64));
+                    policy[i] = dot(from, to, policy[i]) as f32;
+                }
+            }
+        }
         let (vw, vb, w2) = (self.f("value_w"), self.f("value_b"), self.f("value_w2"));
         let v = if w2.is_empty() { dot(vw, &feat, vb[0]) } else {
             let va = self.h["value_activation"].as_str().unwrap_or(name);
             let hid: Vec<f32> = vw.chunks(k).zip(vb).map(|(r, &b)| self.act(va, dot(r, &feat, b)) as f32).collect();
             dot(w2, &hid, self.f("value_b2")[0])
         };
-        (policy, v.tanh() as f32)
+        (policy, v.tanh() as f32, feat)
     }
 }
 
-fn dot(w: &[f32], v: &[f32], init: f32) -> f64 {
+pub(crate) fn dot(w: &[f32], v: &[f32], init: f32) -> f64 {
     let n = w.len().min(v.len());
     let (a, b) = (w[..n].chunks_exact(8), v[..n].chunks_exact(8));
     let tail: f32 = a.remainder().iter().zip(b.remainder()).map(|(x, y)| x * y).sum();
@@ -140,4 +228,52 @@ fn dot(w: &[f32], v: &[f32], init: f32) -> f64 {
         for k in 0..8 { lanes[k] += x[k] * y[k]; }
     }
     (init + tail + lanes.iter().sum::<f32>()) as f64
+}
+
+const LANES: usize = 8;
+
+struct Sell { order: Vec<u32>, start: Vec<usize>, col: Vec<u32>, w: Vec<f32> }
+
+impl Sell {
+    fn new(ptr: &[usize], col: &[usize], w: &[f32]) -> R<Sell> {
+        let n = ptr.len().checked_sub(1).ok_or("empty graph")?;
+        if ptr.windows(2).any(|p| p[0] > p[1]) || ptr[n] > col.len().min(w.len()) || col.iter().any(|&c| c >= n) { return Err("bad graph".into()); }
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        for window in order.chunks_mut(256) { window.sort_by_key(|&i| std::cmp::Reverse(ptr[i as usize + 1] - ptr[i as usize])); }
+        let (mut start, mut sc, mut sw) = (vec![0], Vec::new(), Vec::new());
+        for chunk in order.chunks(LANES) {
+            let longest = chunk.iter().map(|&i| ptr[i as usize + 1] - ptr[i as usize]).max().unwrap_or(0);
+            for j in 0..longest {
+                for l in 0..LANES {
+                    let edge = chunk.get(l).map(|&i| (ptr[i as usize] + j, ptr[i as usize + 1])).filter(|(e, end)| e < end).map(|(e, _)| e);
+                    sc.push(edge.map_or(0, |e| col[e] as u32));
+                    sw.push(edge.map_or(0.0, |e| w[e]));
+                }
+            }
+            start.push(sc.len());
+        }
+        Ok(Sell { order, start, col: sc, w: sw })
+    }
+}
+
+fn attacked(x: &[f32]) -> Vec<f32> {
+    use shakmaty::{attacks, Bitboard, Color, Piece, Role, Square};
+    let occupied: Bitboard = Square::ALL.into_iter().filter(|&s| (0..12).any(|p| x[p * 64 + s as usize] > 0.5)).collect();
+    let mut out = vec![0f32; 768];
+    for plane in 0..12 {
+        let color = if plane < 6 { Color::White } else { Color::Black };
+        let role = Role::ALL[plane % 6];
+        for square in Square::ALL {
+            if x[plane * 64 + square as usize] > 0.5 {
+                for target in attacks::attacks(square, Piece { color, role }, occupied) { out[plane * 64 + target as usize] = 1.0; }
+            }
+        }
+    }
+    out
+}
+
+fn tanh(x: f32) -> f32 {
+    if x >= 4.9 { return 1.0; }
+    let y = x * x;
+    (x * (135135.0 + y * (17325.0 + y * (378.0 + y))) / (135135.0 + y * (62370.0 + y * (3150.0 + y * 28.0)))).min(1.0)
 }
