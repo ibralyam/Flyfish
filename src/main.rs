@@ -1,5 +1,8 @@
 mod brain;
+mod elements;
 mod guard;
+mod nnue;
+use nnue::Nnue;
 use brain::Brain;
 use shakmaty::{fen::Fen, CastlingMode, CastlingSide, Chess, Color, EnPassantMode, Move, Position, Square};
 use std::{io::BufRead, path::PathBuf, sync::mpsc::{channel, Receiver, TryRecvError}, time::{Duration, Instant}};
@@ -42,18 +45,19 @@ fn index(u: &str, turn: Color) -> usize {
 struct Node { mv: Option<Move>, prior: f32, n: u32, sum: f32, kids: Vec<Node> }
 fn node(mv: Option<Move>, prior: f32) -> Node { Node { mv, prior, n: 0, sum: 0.0, kids: vec![] } }
 
-fn sim(b: &Brain, nd: &mut Node, p: &Chess, hist: &mut Vec<String>, root: bool, guard: i32) -> f32 {
+fn sim(b: &Brain, nd: &mut Node, p: &Chess, hist: &mut Vec<String>, root: bool, guard: i32, net: Option<&Nnue>) -> f32 {
     if nd.kids.is_empty() {
         let reps = hist.iter().filter(|k| *k == hist.last().unwrap()).count();
         if p.is_checkmate() { return -1.0; }
         if p.is_stalemate() || (!root && (reps >= 3 || p.halfmoves() >= 100 || p.is_insufficient_material())) { return 0.0; }
-        let (policy, mut value) = b.forward(&planes(p, reps));
         let moves = p.legal_moves();
-        let mut logits: Vec<f32> = moves.iter().map(|m| policy[index(&uci(m), p.turn())]).collect();
+        let ids: Vec<usize> = moves.iter().map(|m| index(&uci(m), p.turn())).collect();
+        let (policy, mut value) = b.choose(&planes(p, reps), &ids);
+        let mut logits: Vec<f32> = ids.iter().map(|&i| policy[i]).collect();
         if guard > 0 {
-            value = (value + (guard::search(p, 0, -30_000, 30_000, 0) as f32 / 400.0).tanh()).clamp(-1.0, 1.0);
+            value = (value + (guard::search(p, 0, -30_000, 30_000, 0, net) as f32 / 400.0).tanh()).clamp(-1.0, 1.0);
             if root {
-                for (l, bonus) in logits.iter_mut().zip(guard::verify(p, &moves, hist, guard)) { *l += bonus; }
+                for (l, bonus) in logits.iter_mut().zip(guard::verify(p, &moves, hist, guard, net)) { *l += bonus; }
             }
         }
         let top = logits.iter().cloned().fold(f32::MIN, f32::max);
@@ -69,7 +73,7 @@ fn sim(b: &Brain, nd: &mut Node, p: &Chess, hist: &mut Vec<String>, root: bool, 
     let mut q = p.clone();
     q.play_unchecked(c.mv.as_ref().unwrap());
     hist.push(key(&q));
-    let v = -sim(b, c, &q, hist, false, guard);
+    let v = -sim(b, c, &q, hist, false, guard, net);
     hist.pop();
     c.n += 1;
     c.sum += v;
@@ -93,16 +97,16 @@ fn report(root: &Node, start: Instant) {
     println!("info depth {} nodes {} time {ms} nps {} score cp {} pv {}", line.len(), root.n, root.n as u128 * 1000 / ms.max(1), (q * 600.0) as i32, line.join(" "));
 }
 
-fn reweigh(nd: &mut Node, p: &Chess, seen: &[String], depth: i32) {
+fn reweigh(nd: &mut Node, p: &Chess, seen: &[String], depth: i32, net: Option<&Nnue>) {
     let moves: Vec<Move> = nd.kids.iter().filter_map(|c| c.mv.clone()).collect();
-    let bonus = guard::verify(p, &moves, seen, depth);
+    let bonus = guard::verify(p, &moves, seen, depth, net);
     let raw: Vec<f32> = nd.kids.iter().zip(bonus).map(|(c, b)| c.prior.max(1e-9).ln() + b).collect();
     let top = raw.iter().cloned().fold(f32::MIN, f32::max);
     let sum: f32 = raw.iter().map(|l| (l - top).exp()).sum();
     for (c, l) in nd.kids.iter_mut().zip(raw) { c.prior = (l - top).exp() / sum; }
 }
 
-struct Engine { brain: Result<Brain, String>, pos: Chess, hist: Vec<String>, root: Node, guard: i32 }
+struct Engine { brain: Result<Brain, String>, pos: Chess, hist: Vec<String>, root: Node, guard: i32, net: Option<Nnue>, nnue: bool }
 
 impl Engine {
     fn set(&mut self, pos: Chess, hist: Vec<String>) {
@@ -124,7 +128,7 @@ impl Engine {
                     cur = &mut cur.kids[i];
                 }
                 if found { kept = std::mem::replace(cur, node(None, 1.0)); }
-                if found && self.guard > 0 { reweigh(&mut kept, &pos, &hist, self.guard); }
+                if found && self.guard > 0 { reweigh(&mut kept, &pos, &hist, self.guard, self.net.as_ref().filter(|_| self.nnue)); }
             }
             kept
         };
@@ -142,11 +146,15 @@ impl Engine {
             .map(|t| (t / 40 + num(if white { "winc" } else { "binc" }).unwrap_or(0) / 2).min(t / 2)));
         let mut waiting = w.contains(&"ponder") || w.contains(&"infinite");
         let max = num("nodes").unwrap_or(if budget.is_some() || waiting { 200_000 } else { 40 });
+        guard::ALLOWANCE_MS.store(budget.map_or(2000, |t| t * 2 / 3), std::sync::atomic::Ordering::Relaxed);
         let mut start = Instant::now();
         let mut last = Instant::now();
         let mut alive = true;
+        if let Some(net) = self.net.as_mut().filter(|n| self.nnue && n.fused()) {
+            net.sense(&brain.think(&planes(&self.pos, 1)).2);
+        }
         if self.root.kids.is_empty() {
-            sim(brain, &mut self.root, &self.pos, &mut self.hist, true, self.guard);
+            sim(brain, &mut self.root, &self.pos, &mut self.hist, true, self.guard, self.net.as_ref().filter(|_| self.nnue));
             self.root.n = 1;
         }
         loop {
@@ -164,7 +172,7 @@ impl Engine {
             let full = self.root.kids.is_empty() || self.root.n as u64 >= max;
             if !waiting && (full || budget.is_some_and(|t| start.elapsed() >= Duration::from_millis(t))) { break; }
             if full { std::thread::sleep(Duration::from_millis(5)); continue; }
-            sim(brain, &mut self.root, &self.pos, &mut self.hist, true, self.guard);
+            sim(brain, &mut self.root, &self.pos, &mut self.hist, true, self.guard, self.net.as_ref().filter(|_| self.nnue));
             self.root.n += 1;
             if last.elapsed() >= Duration::from_secs(1) { report(&self.root, start); last = Instant::now(); }
         }
@@ -221,15 +229,43 @@ fn load(chosen: Option<PathBuf>) -> Result<Brain, String> {
     Brain::load(&dir).map_err(|e| format!("cannot load model from {}: {e}", dir.display()))
 }
 
+#[cfg(feature = "embed")]
+fn builtin_nnue() -> Option<Nnue> {
+    Nnue::parse(include_bytes!("../model/nnue.bin"))
+}
+
+#[cfg(not(feature = "embed"))]
+fn builtin_nnue() -> Option<Nnue> {
+    None
+}
+
+fn state(p: &Chess, hist: &[String]) -> String {
+    let repeated = hist.iter().filter(|k| Some(*k) == hist.last()).count() >= 3;
+    let status = if p.is_checkmate() { "checkmate" } else if p.is_stalemate() { "stalemate" }
+        else if repeated || p.halfmoves() >= 100 || p.is_insufficient_material() { "draw" } else if p.is_check() { "check" } else { "play" };
+    let legal: Vec<String> = p.legal_moves().iter().map(uci).collect();
+    format!("state {}|{}|{status}", key(p), legal.join(" "))
+}
+
+fn marks(p: &Chess) -> String {
+    let flip = if p.turn() == Color::White { 0 } else { 56 };
+    let found = elements::elements(&planes(p, 1));
+    let list: Vec<String> = found.iter().enumerate().filter(|(i, v)| **v > 0.0 && (i / 64) % 11 != 9)
+        .map(|(i, _)| format!("{},{}", (i / 64) % 11, (i % 64) ^ flip)).collect();
+    format!("marks {}", list.join(" "))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let brain = load(args.get(1).map(PathBuf::from));
+    let nnue_path = args.get(1).map_or_else(|| std::env::current_exe().unwrap_or_default().with_file_name("nnue.bin"), |d| PathBuf::from(d).join("nnue.bin"));
     if args.get(2).map(String::as_str) == Some("eval") {
         let words: Vec<&str> = ["position", "fen"].into_iter().chain(args[3].split(' ')).collect();
         let (p, _) = position(&words).expect("bad fen");
         let x = planes(&p, 1);
-        let (policy, value) = brain.expect("model").forward(&x);
-        println!("{}", serde_json::json!({"planes": x, "policy": policy, "value": value}));
+        let (policy, value, features) = brain.expect("model").think(&x);
+        let nnue = Nnue::load(&nnue_path).map(|mut n| { n.sense(&features); n.evaluate(&p) });
+        println!("{}", serde_json::json!({"planes": x, "policy": policy, "value": value, "nnue": nnue}));
         return;
     }
     let (tx, rx) = channel();
@@ -239,13 +275,13 @@ fn main() {
         }
     });
     let (pos, hist) = position(&["position", "startpos"]).unwrap();
-    let mut engine = Engine { brain, pos, hist, root: node(None, 1.0), guard: 4 };
+    let mut engine = Engine { brain, pos, hist, root: node(None, 1.0), guard: 4, net: Nnue::load(&nnue_path).or_else(builtin_nnue), nnue: true };
     while let Ok(line) = rx.recv() {
         let w: Vec<&str> = line.split_whitespace().collect();
         match w.first().copied() {
             Some("uci") => {
                 println!("id name FlyFish 0.3\nid author port of cesp99/fly-chess");
-                println!("option name Threads type spin default 4 min 1 max 16\noption name Guard type spin default 4 min 0 max 6\noption name Ponder type check default false\nuciok");
+                println!("option name Threads type spin default 4 min 1 max 16\noption name Guard type spin default 4 min 0 max 6\noption name Ponder type check default false\noption name NNUE type check default true\noption name EvalFile type string default <empty>\nuciok");
             }
             Some("isready") => {
                 if let Err(e) = &engine.brain { println!("info string {e}"); }
@@ -254,6 +290,12 @@ fn main() {
             Some("setoption") => {
                 let value = w.last().copied().unwrap_or("");
                 match w.get(2).copied() {
+                    Some("NNUE") => { engine.nnue = value == "true"; engine.root = node(None, 1.0); }
+                    Some("EvalFile") => {
+                        let path = line.split_once(" value ").map_or("", |v| v.1.trim());
+                        match Nnue::load(path.as_ref()) { Some(n) => engine.net = Some(n), None => println!("info string cannot load {path}") }
+                        engine.root = node(None, 1.0);
+                    }
                     Some("Threads") => if let (Ok(b), Ok(n)) = (&mut engine.brain, value.parse::<usize>()) { b.threads = n.clamp(1, 16); },
                     Some("Guard") => { engine.guard = value.parse().unwrap_or(4).clamp(0, 6); engine.root = node(None, 1.0); }
                     _ => {}
@@ -261,6 +303,11 @@ fn main() {
             }
             Some("ucinewgame") => { engine.hist.clear(); let (p, h) = position(&["position", "startpos"]).unwrap(); engine.set(p, h); }
             Some("position") => match position(&w) { Some((p, h)) => engine.set(p, h), None => println!("info string bad position") },
+            Some("state") => println!("{}", state(&engine.pos, &engine.hist)),
+            Some("marks") => println!("{}", marks(&engine.pos)),
+            Some("glow") => if let Ok(b) = &engine.brain {
+                println!("glow {}", b.glow(64, 40, w.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0)).iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
+            },
             Some("go") => if !engine.go(&w, &rx) { break; },
             Some("quit") => break,
             _ => {}
