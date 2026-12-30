@@ -13,7 +13,7 @@ javac --release 8 -classpath "$jar" -d "$work/classes" $(find "$here/java" -name
 if command -v d8 >/dev/null; then
   d8 --min-api 24 --lib "$jar" --output "$work/root" $(find "$work/classes" -name '*.class')
 else
-  dalvik-exchange --dex --output="$work/root/classes.dex" "$work/classes"
+  dalvik-exchange --dex --min-sdk-version=26 --output="$work/root/classes.dex" "$work/classes"
 fi
 cp "$engine" "$work/root/lib/$abi/libflyfish.so"
 cp "$here/../LICENSE" "$work/root/assets/LICENSE.txt"
