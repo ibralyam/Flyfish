@@ -301,6 +301,7 @@ fn main() {
             }
             Some("setoption") => {
                 let value = w.last().copied().unwrap_or("");
+                if line.contains("name Use NNUE ") { engine.nnue = value == "true"; engine.root = node(None, 1.0); continue; }
                 match w.get(2).copied() {
                     Some("NNUE") => { engine.nnue = value == "true"; engine.root = node(None, 1.0); }
                     Some("EvalFile") => {
