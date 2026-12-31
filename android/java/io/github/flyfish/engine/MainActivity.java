@@ -303,13 +303,15 @@ public class MainActivity extends Activity {
         }
         detail.setText((evalBar && !evaluation.isEmpty() ? "Eval " + evaluation + "   " : "") + "Material " + (material > 0 ? "+" : "") + material
                 + (showLine && !line.isEmpty() ? "\n" + line : ""));
-        StringBuilder list = new StringBuilder();
+        chips.removeAllViews();
         String[] names = sans.split(" ");
-        for (int i = Math.max(0, names.length - 12) / 2 * 2; i < names.length && !sans.isEmpty(); i++) {
-            if (i % 2 == 0) list.append(i / 2 + 1).append(". ");
-            list.append(names[i]).append(' ');
+        for (int i = 0; i < names.length && !sans.isEmpty(); i++) {
+            int ply = i + 1;
+            TextView chip = Ui.chip(this, (i % 2 == 0 ? (i / 2 + 1) + ". " : "") + names[i], ply == at);
+            chip.setOnClickListener(v -> jump(ply));
+            chips.addView(chip);
         }
-        record.setText(list);
+        strip.post(() -> strip.fullScroll(View.FOCUS_RIGHT));
         board.selected = -1;
         board.invalidate();
     }
@@ -342,6 +344,8 @@ public class MainActivity extends Activity {
         at = moves.size();
         finished = false;
         if (vibrate) board.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 30);
+        board.slide(move);
         changed();
     }
 
@@ -374,33 +378,42 @@ public class MainActivity extends Activity {
 
     private void redraw() {
         drawing = true;
+        float a = yaw, b = pitch;
+        int c = step;
         worker.execute(() -> {
-            shine();
+            try {
+                in.println("glow " + a + " " + b + " " + c);
+                if (await("glow ").endsWith("ok")) {
+                    byte[] raw = new byte[420 * 300 * 3];
+                    try (DataInputStream file = new DataInputStream(new FileInputStream(new File(getFilesDir(), "glow.raw")))) {
+                        file.readFully(raw);
+                    }
+                    int[] pixels = new int[420 * 300];
+                    for (int i = 0; i < pixels.length; i++) {
+                        pixels[i] = 0xff000000 | (raw[i * 3] & 255) << 16 | (raw[i * 3 + 1] & 255) << 8 | (raw[i * 3 + 2] & 255);
+                    }
+                    runOnUiThread(() -> {
+                        glow.show(pixels);
+                        info.setText((lit ? "Step " + (c + 1) + "/16  value " + String.format("%+.2f", value) + ". " : "") + "Drag to rotate. Tap here: auto rotate " + flag(spinning) + ".");
+                    });
+                }
+            } catch (IOException e) {
+                fail(e);
+            }
             runOnUiThread(() -> drawing = false);
         });
     }
-    private void shine() {
-        try {
-            in.println("glow " + yaw);
-            String line = await("glow ").substring(5);
-            int[] pixels = new int[360 * 240];
-            for (int i = 0; i < pixels.length && i * 2 + 1 < line.length(); i++) {
-                int v = Character.digit(line.charAt(i * 2), 16) * 16 + Character.digit(line.charAt(i * 2 + 1), 16);
-                if (v == 0) continue;
-                int r = Math.max(34, Math.min(255, v * 3));
-                int g = Math.max(56, Math.min(255, v * 3 - 255));
-                int blue = v > 170 ? v * 3 - 510 : v < 40 ? 112 : 40;
-                pixels[i] = 0xff000000 | r << 16 | g << 8 | Math.max(0, Math.min(255, blue));
-            }
-            runOnUiThread(() -> {
-                lit = line.length() > 0;
-                glow.show(pixels);
-            });
-        } catch (IOException e) {
-            fail(e);
-        }
-    }
 
+    private void sense() throws IOException {
+        in.println("sense");
+        float v = Float.parseFloat(await("sense ").substring(6));
+        runOnUiThread(() -> {
+            value = v;
+            step = 0;
+            lit = true;
+            drawn = "";
+        });
+    }
 
     private String pgn() {
         StringBuilder text = new StringBuilder("[Event \"FlyFish\"]\n");
