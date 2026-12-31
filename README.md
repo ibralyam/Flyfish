@@ -26,7 +26,7 @@ Download the binary for your system and add it as a UCI engine. Weights are buil
 ## Using your own brain
 
 Create a release tagged `model` and attach `final.zip` containing `best4/brain.json`, `best4/brain.flyb`
-and `nnue.bin`. Without it the build uses the original cesp99 weights.
+and `nnue.bin`. `model.sh` repacks them with `pack.py` into the compact format the engine embeds. Without the release the build uses the original cesp99 weights.
 
 ## Releases
 
