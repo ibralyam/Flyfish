@@ -194,10 +194,13 @@ impl Brain {
                 step(0, &mut fresh);
             }
             for (&i, &v) in sell.order.iter().zip(&fresh) { h2[i as usize] = v; }
+            if let Ok(mut frames) = self.frames.lock() {
+                frames.resize(steps, Vec::new());
+                frames[t - 1].clone_from(&h2);
+            }
             std::mem::swap(&mut h, &mut h2);
             if read.contains(&t) { feat.extend(self.i("output_idx").iter().map(|&j| h[j])); }
         }
-        if let Ok(mut last) = self.last.lock() { last.clone_from(&h); }
         let cen: Vec<f32> = self.i("central_idx").iter().map(|&j| h[j]).collect();
         if self.h["central_dim"].as_u64().unwrap_or(0) > 0 {
             for (c, row) in self.f("central_w").chunks(cen.len()).enumerate() { feat.push(dot(row, &cen, self.f("central_b")[c]) as f32); }
