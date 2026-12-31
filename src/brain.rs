@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::{collections::HashMap, fs, io::Read, path::Path};
 type R<T> = Result<T, Box<dyn std::error::Error>>;
 
-pub struct Brain { pub threads: usize, last: std::sync::Mutex<Vec<f32>>, sell: Sell, h: Value, f: HashMap<String, Vec<f32>>, i: HashMap<String, Vec<usize>> }
+pub struct Brain { pub threads: usize, frames: std::sync::Mutex<Vec<Vec<f32>>>, sell: Sell, h: Value, f: HashMap<String, Vec<f32>>, i: HashMap<String, Vec<usize>> }
 
 fn half(u: u16) -> f32 {
     let s = if u & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -58,7 +58,7 @@ impl Brain {
         let sell = Sell::new(ptr, col, w)?;
         i.remove("csr_indices");
         f.remove("w");
-        Ok(Brain { last: Default::default(), sell, threads: std::thread::available_parallelism().map_or(1, |n| n.get()).min(4), h, f, i })
+        Ok(Brain { frames: Default::default(), sell, threads: std::thread::available_parallelism().map_or(1, |n| n.get()).min(4), h, f, i })
     }
     fn f(&self, n: &str) -> &[f32] { self.f.get(n).map_or(&[], |v| v) }
     fn i(&self, n: &str) -> &[usize] { self.i.get(n).map_or(&[], |v| v) }
