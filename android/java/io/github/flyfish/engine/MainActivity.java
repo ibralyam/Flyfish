@@ -1,15 +1,25 @@
 package io.github.flyfish.engine;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.os.Bundle;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -21,85 +31,140 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
+    private static final String START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
+    private static final String[] MODES = {"vs Fly", "Two players", "Fly vs Fly", "Analysis"};
+    private static final int[][] THEMES = {{0xff8d7b6c, 0xff4a3b33}, {0xff7f9bb5, 0xff3d5670}, {0xff7fa06a, 0xff3f5b35}};
+    private static final int[] TIMES = {1000, 3000, 10000, 30000};
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<String> moves = new ArrayList<>();
-    private final int[] times = {1000, 3000, 10000};
     private Process process;
     private BufferedReader out;
-    private PrintWriter in;
+    private volatile PrintWriter in;
+    private volatile int generation = 0;
+    private SharedPreferences saved;
     private Board board;
     private Glow glow;
-    private TextView status;
-    private String fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w";
+    private TextView status, detail, record;
+    private String startFen = "", fen = START, state = "play", sans = "", hint = "", evaluation = "", line = "";
     private List<String> legal = new ArrayList<>();
-    private boolean white = true, busy = true, nnue = true;
-    private int time = 0, back = 0;
-    private boolean showMarks = false, watch = false;
     private String[] marks = new String[0];
+    private int at, mode, time, level = 4, theme, centipawns;
+    private boolean white = true, flipped, nnue = true, hasNetwork = true, showMarks, coordinates = true, dots = true,
+            lastMove = true, evalBar = true, showLine = true, autoFlip, vibrate = true, awake, brain = true, finished;
     private float yaw = 0, touch = 0;
+    private boolean drawing = false, held = false, lit = false, thinking = false;
+
+    private final Runnable spin = new Runnable() {
+        @Override
+        public void run() {
+            if (!thinking && !drawing && lit && brain && !held) {
+                yaw += 0.08f;
+                redraw();
+            }
+            glow.postDelayed(this, 200);
+        }
+    };
 
     @Override
-    protected void onCreate(Bundle saved) {
-        super.onCreate(saved);
+    protected void onCreate(Bundle bundle) {
+        super.onCreate(bundle);
+        saved = getPreferences(MODE_PRIVATE);
+        load();
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xff121212);
         root.setFitsSystemWindows(true);
-        status = new TextView(this);
-        status.setTextColor(0xffeeeeee);
-        status.setTextSize(18);
-        status.setPadding(24, 16, 24, 16);
+        status = label(root, 18, 0xffeeeeee);
         status.setText("Waking the fly...");
         board = new Board(this);
+        root.addView(board, new LinearLayout.LayoutParams(-1, -2));
+        detail = label(root, 13, 0xffe6a23c);
+        record = label(root, 13, 0xffaaaaaa);
+        record.setMaxLines(2);
+        LinearLayout first = new LinearLayout(this), second = new LinearLayout(this);
+        button(first, "|<", () -> jump(0));
+        button(first, "<", () -> jump(at - 1));
+        button(first, ">", () -> jump(at + 1));
+        button(first, ">|", () -> jump(moves.size()));
+        button(second, "New", this::restart);
+        button(second, "Undo", this::undo);
+        button(second, "Hint", this::askHint);
+        button(second, "Menu", this::menu);
+        root.addView(first);
+        root.addView(second);
         glow = new Glow(this);
-        LinearLayout bar = new LinearLayout(this);
-        button(bar, "New", v -> restart());
-        button(bar, "Flip", v -> { if (!busy) { white = !white; restart(); } });
-        button(bar, "Undo", v -> undo());
-        button(bar, "1s", v -> { time = (time + 1) % times.length; ((Button) v).setText(times[time] / 1000 + "s"); });
-        button(bar, "NNUE on", v -> {
-            if (busy) return;
-            nnue = !nnue;
-            ((Button) v).setText(nnue ? "NNUE on" : "NNUE off");
-            worker.execute(() -> in.println("setoption name NNUE value " + nnue));
-        });
-        LinearLayout tools = new LinearLayout(this);
-        button(tools, "Marks off", v -> {
-            if (busy) return;
-            showMarks = !showMarks;
-            ((Button) v).setText(showMarks ? "Marks on" : "Marks off");
-            send(() -> {});
-        });
-        button(tools, "<", v -> { if (!busy && back < moves.size()) send(() -> back++); });
-        button(tools, ">", v -> { if (!busy && back > 0) send(() -> back--); });
-        button(tools, "Watch", v -> {
-            watch = !watch;
-            ((Button) v).setText(watch ? "Stop" : "Watch");
-            if (!busy) send(() -> {});
-        });
         glow.setOnTouchListener((v, event) -> {
-            if (event.getAction() == MotionEvent.ACTION_DOWN) touch = event.getX();
-            if (event.getAction() == MotionEvent.ACTION_UP && !busy) {
+            int action = event.getAction();
+            held = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
+            if (action == MotionEvent.ACTION_MOVE && !thinking && !drawing) {
                 yaw += (event.getX() - touch) * 0.01f;
-                worker.execute(this::shine);
+                redraw();
             }
+            touch = event.getX();
             return true;
         });
-        root.addView(status);
-        root.addView(board, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(bar);
-        root.addView(tools);
         root.addView(glow, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        apply();
         worker.execute(this::start);
     }
 
-    private void button(LinearLayout bar, String text, View.OnClickListener action) {
+    private TextView label(LinearLayout root, int size, int colour) {
+        TextView view = new TextView(this);
+        view.setTextSize(size);
+        view.setTextColor(colour);
+        view.setPadding(24, 6, 24, 6);
+        root.addView(view);
+        return view;
+    }
+
+    private void button(LinearLayout bar, String text, Runnable action) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
-        b.setOnClickListener(action);
+        b.setOnClickListener(v -> action.run());
         bar.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+
+    private void load() {
+        String list = saved.getString("moves", "");
+        if (!list.isEmpty()) moves.addAll(Arrays.asList(list.split(" ")));
+        startFen = saved.getString("fen", "");
+        at = moves.size();
+        mode = saved.getInt("mode", 0);
+        time = saved.getInt("time", 0);
+        level = saved.getInt("level", 4);
+        theme = saved.getInt("theme", 0);
+        white = saved.getBoolean("white", true);
+        nnue = saved.getBoolean("nnue", true);
+        showMarks = saved.getBoolean("marks", false);
+        coordinates = saved.getBoolean("coordinates", true);
+        dots = saved.getBoolean("dots", true);
+        lastMove = saved.getBoolean("last", true);
+        evalBar = saved.getBoolean("evalbar", true);
+        showLine = saved.getBoolean("line", true);
+        autoFlip = saved.getBoolean("autoflip", false);
+        vibrate = saved.getBoolean("vibrate", true);
+        awake = saved.getBoolean("awake", false);
+        brain = saved.getBoolean("brain", true);
+    }
+
+    @Override
+    protected void onPause() {
+        saved.edit().putString("moves", android.text.TextUtils.join(" ", moves)).putString("fen", startFen).putInt("mode", mode)
+                .putInt("time", time).putInt("level", level).putInt("theme", theme).putBoolean("white", white)
+                .putBoolean("nnue", nnue).putBoolean("marks", showMarks).putBoolean("coordinates", coordinates)
+                .putBoolean("dots", dots).putBoolean("last", lastMove).putBoolean("evalbar", evalBar)
+                .putBoolean("line", showLine).putBoolean("autoflip", autoFlip).putBoolean("vibrate", vibrate)
+                .putBoolean("awake", awake).putBoolean("brain", brain).apply();
+        super.onPause();
+    }
+
+    private void apply() {
+        if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        glow.setVisibility(brain ? View.VISIBLE : View.INVISIBLE);
+        board.invalidate();
     }
 
     private void start() {
@@ -109,17 +174,21 @@ public class MainActivity extends Activity {
             out = new BufferedReader(new InputStreamReader(process.getInputStream()));
             in = new PrintWriter(process.getOutputStream(), true);
             in.println("uci");
+            hasNetwork = !await("info string nnue ").endsWith("missing");
             await("uciok");
-            refresh();
+            runOnUiThread(() -> {
+                spin.run();
+                changed();
+            });
         } catch (IOException e) {
             fail(e);
         }
     }
 
     private String await(String prefix) throws IOException {
-        String line;
-        while ((line = out.readLine()) != null) {
-            if (line.startsWith(prefix)) return line;
+        String text;
+        while ((text = out.readLine()) != null) {
+            if (text.startsWith(prefix)) return text;
         }
         throw new IOException("Engine stopped");
     }
@@ -128,66 +197,276 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> status.setText("Error: " + e.getMessage()));
     }
 
-    private void shine() {
-        try {
-            in.println("glow " + yaw);
-            String[] values = await("glow ").split(" ");
-            runOnUiThread(() -> glow.show(values));
-        } catch (IOException e) {
-            fail(e);
-        }
-    }
-
-    private void refresh() throws IOException {
-        String list = android.text.TextUtils.join(" ", moves.subList(0, moves.size() - back));
-        in.println("position startpos" + (list.isEmpty() ? "" : " moves " + list));
-        in.println("state");
-        String[] parts = await("state ").substring(6).split("\\|", -1);
-        boolean whiteTurn = parts[0].split(" ")[1].equals("w");
-        boolean over = !parts[2].equals("play") && !parts[2].equals("check");
-        boolean mine = whiteTurn == white && !watch;
-        boolean past = back > 0;
-        in.println("marks");
-        String[] found = await("marks ").substring(6).split(" ");
-        runOnUiThread(() -> {
-            fen = parts[0];
-            legal = Arrays.asList(parts[1].split(" "));
-            busy = !mine && !over && !past;
-            marks = showMarks ? found : new String[0];
-            board.selected = -1;
-            board.invalidate();
-            status.setText(past ? "Review: " + back + " back" : over ? parts[2] : mine ? "Your move" + (parts[2].equals("check") ? " (check)" : "") : "The fly is thinking...");
-        });
-        if (!mine && !over && !past) {
-            in.println("go movetime " + times[time]);
-            String best = await("bestmove").split(" ")[1];
-            shine();
-            moves.add(best);
-            refresh();
-        }
-    }
-
-    private void send(Runnable change) {
-        busy = true;
+    private void changed() {
+        int mine = ++generation;
+        hint = "";
+        if (in == null) return;
+        in.println("stop");
+        List<String> shown = new ArrayList<>(moves.subList(0, at));
+        String origin = startFen.isEmpty() ? "startpos" : "fen " + startFen;
         worker.execute(() -> {
-            change.run();
             try {
-                refresh();
+                if (mine == generation) refresh(mine, origin, shown);
             } catch (IOException e) {
                 fail(e);
             }
         });
     }
 
+    private void refresh(int mine, String origin, List<String> shown) throws IOException {
+        String history = shown.isEmpty() ? "" : " moves " + android.text.TextUtils.join(" ", shown);
+        in.println("setoption name Guard value " + level);
+        in.println("setoption name NNUE value " + nnue);
+        in.println("san " + origin + " moves " + android.text.TextUtils.join(" ", shown));
+        String names = await("san ").substring(4);
+        in.println("position " + origin + history);
+        in.println("state");
+        String[] parts = await("state ").substring(6).split("\\|", -1);
+        in.println("marks");
+        String[] found = await("marks ").substring(6).split(" ");
+        boolean whiteTurn = parts[0].split(" ")[1].equals("w");
+        boolean over = !parts[2].equals("play") && !parts[2].equals("check");
+        boolean latest = shown.size() == moves.size();
+        boolean flyTurn = !over && latest && !finished && (mode == 2 || mode == 0 && whiteTurn != white);
+        boolean search = flyTurn || mode == 3 && !over;
+        runOnUiThread(() -> {
+            fen = parts[0];
+            legal = Arrays.asList(parts[1].split(" "));
+            state = parts[2];
+            sans = names;
+            marks = found;
+            thinking = search;
+            show(whiteTurn, over, flyTurn);
+        });
+        if (!search) return;
+        in.println("go movetime " + TIMES[time]);
+        String text, info = "";
+        while ((text = out.readLine()) != null && !text.startsWith("bestmove")) {
+            if (text.startsWith("info depth")) info = text;
+        }
+        if (text == null) throw new IOException("Engine stopped");
+        String best = text.split(" ")[1];
+        String last = info;
+        if (brain) shine();
+        runOnUiThread(() -> {
+            thinking = false;
+            if (mine != generation) return;
+            read(last, whiteTurn);
+            if (flyTurn) {
+                moves.add(best);
+                at = moves.size();
+                if (vibrate) board.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                changed();
+            } else {
+                hint = best;
+                show(whiteTurn, over, false);
+            }
+        });
+    }
+
+    private void read(String info, boolean whiteTurn) {
+        String[] words = info.split(" ");
+        for (int i = 0; i + 1 < words.length; i++) {
+            if (words[i].equals("cp")) {
+                centipawns = Integer.parseInt(words[i + 1]) * (whiteTurn ? 1 : -1);
+                evaluation = String.format("%+.2f", centipawns / 100f);
+            }
+        }
+        int pv = info.indexOf(" pv ");
+        line = pv < 0 ? "" : info.substring(pv + 4);
+    }
+
+    private void show(boolean whiteTurn, boolean over, boolean flyTurn) {
+        String turn = whiteTurn ? "White" : "Black";
+        String text = finished ? "Game over" : over ? state : at < moves.size() ? "Review " + at + "/" + moves.size()
+                : flyTurn ? "The fly is thinking..." : turn + " to move" + (state.equals("check") ? " (check)" : "");
+        status.setText(MODES[mode] + " \u00b7 " + text);
+        int material = 0;
+        for (char c : fen.split(" ")[0].toCharArray()) {
+            int i = "pnbrq".indexOf(Character.toLowerCase(c));
+            if (i >= 0) material += new int[] {1, 3, 3, 5, 9}[i] * (Character.isUpperCase(c) ? 1 : -1);
+        }
+        detail.setText((evalBar && !evaluation.isEmpty() ? "Eval " + evaluation + "   " : "") + "Material " + (material > 0 ? "+" : "") + material
+                + (showLine && !line.isEmpty() ? "\n" + line : ""));
+        StringBuilder list = new StringBuilder();
+        String[] names = sans.split(" ");
+        for (int i = Math.max(0, names.length - 12) / 2 * 2; i < names.length && !sans.isEmpty(); i++) {
+            if (i % 2 == 0) list.append(i / 2 + 1).append(". ");
+            list.append(names[i]).append(' ');
+        }
+        record.setText(list);
+        board.selected = -1;
+        board.invalidate();
+    }
+
+    private void jump(int ply) {
+        at = Math.max(0, Math.min(moves.size(), ply));
+        changed();
+    }
+
     private void restart() {
-        if (!busy) send(() -> { moves.clear(); back = 0; });
+        moves.clear();
+        startFen = "";
+        at = 0;
+        finished = false;
+        evaluation = "";
+        line = "";
+        changed();
     }
 
     private void undo() {
-        if (busy || back > 0) return;
-        send(() -> {
-            for (int i = 0; i < 2 && moves.size() > (white ? 0 : 1); i++) moves.remove(moves.size() - 1);
+        int count = mode == 0 ? 2 : 1;
+        for (int i = 0; i < count && !moves.isEmpty(); i++) moves.remove(moves.size() - 1);
+        finished = false;
+        jump(moves.size());
+    }
+
+    private void play(String move) {
+        while (moves.size() > at) moves.remove(moves.size() - 1);
+        moves.add(move);
+        at = moves.size();
+        finished = false;
+        if (vibrate) board.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        changed();
+    }
+
+    private void askHint() {
+        if (thinking || in == null) return;
+        int mine = generation;
+        boolean whiteTurn = fen.split(" ")[1].equals("w");
+        thinking = true;
+        worker.execute(() -> {
+            try {
+                in.println("go movetime " + TIMES[time]);
+                String text, info = "";
+                while ((text = out.readLine()) != null && !text.startsWith("bestmove")) {
+                    if (text.startsWith("info depth")) info = text;
+                }
+                if (text == null) return;
+                String best = text.split(" ")[1], last = info;
+                runOnUiThread(() -> {
+                    thinking = false;
+                    if (mine != generation) return;
+                    read(last, whiteTurn);
+                    hint = best;
+                    show(whiteTurn, false, false);
+                });
+            } catch (IOException e) {
+                fail(e);
+            }
         });
+    }
+
+    private void redraw() {
+        drawing = true;
+        worker.execute(() -> {
+            shine();
+            runOnUiThread(() -> drawing = false);
+        });
+    }
+    private void shine() {
+        try {
+            in.println("glow " + yaw);
+            String line = await("glow ").substring(5);
+            int[] pixels = new int[360 * 240];
+            for (int i = 0; i < pixels.length && i * 2 + 1 < line.length(); i++) {
+                int v = Character.digit(line.charAt(i * 2), 16) * 16 + Character.digit(line.charAt(i * 2 + 1), 16);
+                if (v == 0) continue;
+                int r = Math.max(34, Math.min(255, v * 3));
+                int g = Math.max(56, Math.min(255, v * 3 - 255));
+                int blue = v > 170 ? v * 3 - 510 : v < 40 ? 112 : 40;
+                pixels[i] = 0xff000000 | r << 16 | g << 8 | Math.max(0, Math.min(255, blue));
+            }
+            runOnUiThread(() -> {
+                lit = line.length() > 0;
+                glow.show(pixels);
+            });
+        } catch (IOException e) {
+            fail(e);
+        }
+    }
+
+
+    private String pgn() {
+        StringBuilder text = new StringBuilder("[Event \"FlyFish\"]\n");
+        if (!startFen.isEmpty()) text.append("[SetUp \"1\"]\n[FEN \"").append(startFen).append("\"]\n");
+        String[] names = sans.split(" ");
+        for (int i = 0; i < names.length && !sans.isEmpty(); i++) {
+            if (i % 2 == 0) text.append(i / 2 + 1).append(". ");
+            text.append(names[i]).append(' ');
+        }
+        return text.toString();
+    }
+
+    private void copy(String text) {
+        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("FlyFish", text));
+        toast("Copied");
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    private void paste() {
+        ClipData clip = ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip();
+        String text = clip == null ? "" : String.valueOf(clip.getItemAt(0).getText()).trim();
+        String[] fields = text.split(" ");
+        if (fields.length < 4 || fields[0].split("/").length != 8) {
+            toast("No FEN in the clipboard");
+            return;
+        }
+        moves.clear();
+        at = 0;
+        startFen = text;
+        finished = false;
+        changed();
+    }
+
+    private String flag(boolean value) {
+        return value ? "on" : "off";
+    }
+
+    private void menu() {
+        String[] items = {"Play White", "Play Black", "Mode: " + MODES[mode], "Flip board", "Think time: " + TIMES[time] / 1000 + "s",
+                "Fly level (Guard): " + level, "NNUE: " + (hasNetwork ? flag(nnue) : "not built in"), "Marks: " + flag(showMarks),
+                "Coordinates: " + flag(coordinates), "Legal move dots: " + flag(dots), "Last move: " + flag(lastMove),
+                "Evaluation: " + flag(evalBar), "Engine line: " + flag(showLine), "Board theme: " + (theme + 1),
+                "Auto flip (two players): " + flag(autoFlip), "Vibration: " + flag(vibrate), "Keep screen on: " + flag(awake),
+                "Brain view: " + flag(brain), "Copy FEN", "Paste FEN", "Copy PGN", "Share PGN", "Resign", "Offer draw"};
+        new AlertDialog.Builder(this).setItems(items, (dialog, which) -> {
+            switch (which) {
+                case 0: white = true; flipped = false; mode = 0; restart(); break;
+                case 1: white = false; flipped = false; mode = 0; restart(); break;
+                case 2: mode = (mode + 1) % MODES.length; finished = false; break;
+                case 3: flipped = !flipped; break;
+                case 4: time = (time + 1) % TIMES.length; break;
+                case 5: level = (level + 2) % 8; break;
+                case 6: nnue = !nnue; break;
+                case 7: showMarks = !showMarks; break;
+                case 8: coordinates = !coordinates; break;
+                case 9: dots = !dots; break;
+                case 10: lastMove = !lastMove; break;
+                case 11: evalBar = !evalBar; break;
+                case 12: showLine = !showLine; break;
+                case 13: theme = (theme + 1) % THEMES.length; break;
+                case 14: autoFlip = !autoFlip; break;
+                case 15: vibrate = !vibrate; break;
+                case 16: awake = !awake; break;
+                case 17: brain = !brain; break;
+                case 18: copy(fen + " 0 1"); break;
+                case 19: paste(); break;
+                case 20: copy(pgn()); break;
+                case 21: startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, pgn()), "Share")); break;
+                case 22: finished = true; break;
+                case 23:
+                    if (Math.abs(centipawns) < 30 && moves.size() > 40) finished = true;
+                    toast(finished ? "Draw accepted" : "The fly plays on");
+                    break;
+                default: break;
+            }
+            apply();
+            if (which != 0 && which != 1 && which != 19) changed();
+        }).show();
     }
 
     @Override
@@ -207,16 +486,26 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onMeasure(int w, int h) {
-            int side = Math.min(MeasureSpec.getSize(w), getResources().getDisplayMetrics().heightPixels * 6 / 10);
+            int side = Math.min(MeasureSpec.getSize(w), getResources().getDisplayMetrics().heightPixels / 2);
             setMeasuredDimension(MeasureSpec.getSize(w), side);
         }
 
+        private boolean upright() {
+            boolean base = mode != 0 || white;
+            if (mode == 1 && autoFlip) base = fen.split(" ")[1].equals("w");
+            return base != flipped;
+        }
+
         private int square(int column, int row) {
-            return white ? (7 - row) * 8 + column : row * 8 + 7 - column;
+            return upright() ? (7 - row) * 8 + column : row * 8 + 7 - column;
         }
 
         private String name(int square) {
             return "" + (char) ('a' + square % 8) + (char) ('1' + square / 8);
+        }
+
+        private int index(String text) {
+            return (text.charAt(1) - '1') * 8 + text.charAt(0) - 'a';
         }
 
         private char piece(int square) {
@@ -230,62 +519,96 @@ public class MainActivity extends Activity {
             return ' ';
         }
 
+        private float[] centre(int square, float size, float left) {
+            for (int cell = 0; cell < 64; cell++) {
+                if (square(cell % 8, cell / 8) == square) return new float[] {left + (cell % 8 + 0.5f) * size, (cell / 8 + 0.5f) * size};
+            }
+            return new float[] {0, 0};
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             float size = getHeight() / 8f, left = (getWidth() - getHeight()) / 2f;
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(size * 0.78f);
+            String previous = at > 0 && at <= moves.size() ? moves.get(at - 1) : "";
+            boolean whiteTurn = fen.split(" ")[1].equals("w");
             for (int row = 0; row < 8; row++) {
                 for (int column = 0; column < 8; column++) {
                     int s = square(column, row);
                     float x = left + column * size, y = row * size;
-                    boolean target = selected >= 0 && (legal.contains(name(selected) + name(s)) || legal.contains(name(selected) + name(s) + "q"));
+                    char p = piece(s);
                     paint.setStyle(Paint.Style.FILL);
-                    paint.setColor(s == selected ? 0xffa8862f : (row + column) % 2 == 0 ? 0xff8d7b6c : 0xff4a3b33);
+                    paint.setTextAlign(Paint.Align.CENTER);
+                    int colour = THEMES[theme][(row + column) % 2];
+                    if (lastMove && !previous.isEmpty() && (s == index(previous) || s == index(previous.substring(2)))) colour = 0xff7a6a2a;
+                    if (state.equals("check") || state.equals("checkmate")) {
+                        if (p == (whiteTurn ? 'K' : 'k')) colour = 0xffb71c1c;
+                    }
+                    paint.setColor(s == selected ? 0xffa8862f : colour);
                     canvas.drawRect(x, y, x + size, y + size, paint);
-                    if (target) {
+                    if (coordinates && (row == 7 || column == 0)) {
+                        paint.setColor(0xccffffff);
+                        paint.setTextSize(size * 0.2f);
+                        if (row == 7) canvas.drawText(name(s).substring(0, 1), x + size * 0.88f, y + size * 0.95f, paint);
+                        if (column == 0) canvas.drawText(name(s).substring(1), x + size * 0.1f, y + size * 0.22f, paint);
+                    }
+                    if (p != ' ') {
+                        paint.setTextSize(size * 0.78f);
+                        paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
+                        String glyph = "\u265a\u265b\u265c\u265d\u265e\u265f".charAt("kqrbnp".indexOf(Character.toLowerCase(p))) + "\ufe0e";
+                        canvas.drawText(glyph, x + size / 2, y + size * 0.78f, paint);
+                    }
+                    if (dots && selected >= 0 && (legal.contains(name(selected) + name(s)) || legal.contains(name(selected) + name(s) + "q"))) {
                         paint.setColor(0xaae6a23c);
                         canvas.drawCircle(x + size / 2, y + size / 2, size * 0.16f, paint);
                     }
-                    char p = piece(s);
-                    if (p == ' ') continue;
-                    String glyph = "\u265a\u265b\u265c\u265d\u265e\u265f".charAt("kqrbnp".indexOf(Character.toLowerCase(p))) + "\ufe0e";
-                    paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
-                    canvas.drawText(glyph, x + size / 2, y + size * 0.78f, paint);
                 }
             }
+            if (showMarks) marks(canvas, size, left);
+            if (hint.length() >= 4) {
+                float[] a = centre(index(hint), size, left), b = centre(index(hint.substring(2)), size, left);
+                paint.setColor(0xcc43a047);
+                paint.setStrokeWidth(size * 0.14f);
+                canvas.drawLine(a[0], a[1], b[0], b[1], paint);
+                canvas.drawCircle(b[0], b[1], size * 0.2f, paint);
+            }
+        }
+
+        private void marks(Canvas canvas, float size, float left) {
             int[] used = new int[64];
             int[] colours = {0xffd32f2f, 0xffef6c00, 0xff7b1fa2, 0xfff9a825, 0xff1565c0, 0xff546e7a, 0xff2e7d32, 0xff00838f, 0xff6d4c41, 0, 0xffff1744};
             String[] letters = {"A", "U", "P", "+", "I", "B", "F", "D", "T", "", "M"};
             for (String mark : marks) {
                 if (mark.isEmpty()) continue;
                 int kind = Integer.parseInt(mark.split(",")[0]), s = Integer.parseInt(mark.split(",")[1]);
-                for (int cell = 0; cell < 64; cell++) {
-                    if (square(cell % 8, cell / 8) != s) continue;
-                    float x = left + cell % 8 * size + size * (0.14f + 0.22f * (used[s] % 4)), y = cell / 8 * size + size * (0.86f - 0.22f * (used[s] / 4));
-                    used[s]++;
-                    paint.setColor(colours[kind]);
-                    canvas.drawCircle(x, y, size * 0.12f, paint);
-                    paint.setColor(0xffffffff);
-                    paint.setTextSize(size * 0.18f);
-                    canvas.drawText(letters[kind], x, y + size * 0.065f, paint);
-                }
+                float[] c = centre(s, size, left);
+                float x = c[0] + size * (-0.36f + 0.22f * (used[s] % 4)), y = c[1] + size * (0.36f - 0.22f * (used[s] / 4));
+                used[s]++;
+                paint.setColor(colours[kind]);
+                canvas.drawCircle(x, y, size * 0.12f, paint);
+                paint.setColor(0xffffffff);
+                paint.setTextSize(size * 0.18f);
+                canvas.drawText(letters[kind], x, y + size * 0.065f, paint);
             }
         }
 
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            if (event.getAction() != MotionEvent.ACTION_DOWN || busy || back > 0) return true;
+            boolean whiteTurn = fen.split(" ")[1].equals("w");
+            boolean mine = mode == 1 || mode == 3 || mode == 0 && whiteTurn == white;
+            if (event.getAction() != MotionEvent.ACTION_DOWN || !mine) return true;
             float size = getHeight() / 8f;
             int column = (int) Math.floor((event.getX() - (getWidth() - getHeight()) / 2f) / size), row = (int) (event.getY() / size);
             if (column < 0 || column > 7 || row < 0 || row > 7) return true;
             int s = square(column, row);
             if (selected >= 0) {
                 String move = name(selected) + name(s);
-                if (legal.contains(move + "q")) move += "q";
+                if (legal.contains(move + "q")) {
+                    String[] pieces = {"Queen", "Rook", "Bishop", "Knight"};
+                    new AlertDialog.Builder(getContext()).setItems(pieces, (d, i) -> play(move + "qrbn".charAt(i))).show();
+                    return true;
+                }
                 if (legal.contains(move)) {
-                    String chosen = move;
-                    send(() -> moves.add(chosen));
+                    play(move);
                     return true;
                 }
             }
@@ -296,28 +619,23 @@ public class MainActivity extends Activity {
     }
 
     private static class Glow extends View {
-        private final Paint paint = new Paint();
-        private String[] values = new String[0];
+        private final Bitmap picture = Bitmap.createBitmap(360, 240, Bitmap.Config.ARGB_8888);
+        private final Rect area = new Rect();
 
         Glow(Context context) {
             super(context);
         }
 
-        void show(String[] next) {
-            values = next;
+        void show(int[] pixels) {
+            picture.setPixels(pixels, 0, 360, 0, 0, 360, 240);
             invalidate();
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            float cell = Math.min(getWidth() / 64f, getHeight() / 40f), left = (getWidth() - cell * 64) / 2;
-            for (int i = 1; i < values.length; i++) {
-                int v = Integer.parseInt(values[i]);
-                if (v == 0) continue;
-                paint.setColor(0xff000000 | Math.min(255, v * 3) << 16 | Math.max(0, Math.min(255, v * 3 - 255)) << 8 | Math.max(40, v * 3 - 510));
-                float x = left + (i - 1) % 64 * cell, y = (i - 1) / 64 * cell;
-                canvas.drawRect(x, y, x + cell, y + cell, paint);
-            }
+            int width = Math.min(getWidth(), getHeight() * 3 / 2), left = (getWidth() - width) / 2;
+            area.set(left, 0, left + width, width * 2 / 3);
+            canvas.drawBitmap(picture, null, area, null);
         }
     }
 }
