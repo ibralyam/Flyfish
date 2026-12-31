@@ -87,60 +87,55 @@ public class MainActivity extends Activity {
         super.onCreate(bundle);
         saved = getPreferences(MODE_PRIVATE);
         load();
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xff121212);
+        LinearLayout root = Ui.column(this);
+        root.setBackgroundColor(Ui.BACK);
         root.setFitsSystemWindows(true);
-        status = label(root, 18, 0xffeeeeee);
-        status.setText("Waking the fly...");
+        LinearLayout top = Ui.row(this);
+        top.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 4));
+        status = Ui.text(this, 17, Ui.TEXT);
+        top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        top.addView(Ui.icon(this, "\uff0b", "New", this::newGame));
+        root.addView(top);
         board = new Board(this);
         root.addView(board, new LinearLayout.LayoutParams(-1, -2));
-        detail = label(root, 13, 0xffe6a23c);
-        record = label(root, 13, 0xffaaaaaa);
-        record.setMaxLines(2);
-        LinearLayout first = new LinearLayout(this), second = new LinearLayout(this);
-        button(first, "|<", () -> jump(0));
-        button(first, "<", () -> jump(at - 1));
-        button(first, ">", () -> jump(at + 1));
-        button(first, ">|", () -> jump(moves.size()));
-        button(second, "New", this::restart);
-        button(second, "Undo", this::undo);
-        button(second, "Hint", this::askHint);
-        button(second, "Menu", this::menu);
-        root.addView(first);
-        root.addView(second);
+        detail = Ui.text(this, 13, Ui.ACCENT);
+        detail.setPadding(Ui.dp(this, 16), Ui.dp(this, 6), Ui.dp(this, 16), 0);
+        root.addView(detail);
+        strip = new HorizontalScrollView(this);
+        strip.setHorizontalScrollBarEnabled(false);
+        chips = Ui.row(this);
+        chips.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));
+        strip.addView(chips);
+        root.addView(strip);
         glow = new Glow(this);
         glow.setOnTouchListener((v, event) -> {
             int action = event.getAction();
             held = action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL;
-            if (action == MotionEvent.ACTION_MOVE && !thinking && !drawing) {
-                yaw += (event.getX() - touch) * 0.01f;
-                redraw();
+            float unit = getResources().getDisplayMetrics().density;
+            if (action == MotionEvent.ACTION_MOVE) {
+                yaw += (event.getX() - touch) / unit * 0.01f;
+                pitch += (event.getY() - touchY) / unit * 0.01f;
             }
             touch = event.getX();
+            touchY = event.getY();
             return true;
         });
+        glow.setBackgroundColor(0xff000000);
         root.addView(glow, new LinearLayout.LayoutParams(-1, 0, 1));
+        info = Ui.text(this, 12, Ui.MUTED);
+        info.setPadding(Ui.dp(this, 16), Ui.dp(this, 2), 0, Ui.dp(this, 2));
+        info.setOnClickListener(v -> spinning = !spinning);
+        root.addView(info);
+        LinearLayout bar = Ui.row(this);
+        bar.setBackgroundColor(Ui.CARD);
+        String[][] items = {{"\u2630", "Menu"}, {"\u21c5", "Flip"}, {"\u2039", "Back"}, {"\u203a", "Next"}, {"\u21b6", "Undo"}, {"\u2726", "Hint"}};
+        Runnable[] actions = {this::menu, () -> { flipped = !flipped; board.invalidate(); }, () -> jump(at - 1), () -> jump(at + 1), this::undo, this::askHint};
+        for (int i = 0; i < items.length; i++) bar.addView(Ui.icon(this, items[i][0], items[i][1], actions[i]), new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(bar);
+        tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 40);
         setContentView(root);
         apply();
         worker.execute(this::start);
-    }
-
-    private TextView label(LinearLayout root, int size, int colour) {
-        TextView view = new TextView(this);
-        view.setTextSize(size);
-        view.setTextColor(colour);
-        view.setPadding(24, 6, 24, 6);
-        root.addView(view);
-        return view;
-    }
-
-    private void button(LinearLayout bar, String text, Runnable action) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setOnClickListener(v -> action.run());
-        bar.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void load() {
@@ -217,6 +212,7 @@ public class MainActivity extends Activity {
     private void changed() {
         int mine = ++generation;
         hint = "";
+        lit = lit && at > 0;
         if (in == null) return;
         in.println("stop");
         List<String> shown = new ArrayList<>(moves.subList(0, at));
@@ -255,6 +251,7 @@ public class MainActivity extends Activity {
             thinking = search;
             show(whiteTurn, over, flyTurn);
         });
+        if (brain && !shown.isEmpty()) sense();
         if (!search) return;
         in.println("go movetime " + TIMES[time]);
         String text, info = "";
