@@ -641,11 +641,31 @@ public class MainActivity extends Activity {
         public boolean onTouchEvent(MotionEvent event) {
             boolean whiteTurn = fen.split(" ")[1].equals("w");
             boolean mine = mode == 1 || mode == 3 || mode == 0 && whiteTurn == white;
-            if (event.getAction() != MotionEvent.ACTION_DOWN || !mine) return true;
+            int action = event.getAction();
+            if (!mine || action == MotionEvent.ACTION_CANCEL) {
+                dragging = -1;
+                invalidate();
+                return true;
+            }
+            dragX = event.getX();
+            dragY = event.getY();
+            if (action == MotionEvent.ACTION_MOVE) {
+                dragging = selected >= 0 && piece(selected) != ' ' ? selected : -1;
+                invalidate();
+                return true;
+            }
             float size = getHeight() / 8f;
             int column = (int) Math.floor((event.getX() - (getWidth() - getHeight()) / 2f) / size), row = (int) (event.getY() / size);
             if (column < 0 || column > 7 || row < 0 || row > 7) return true;
             int s = square(column, row);
+            boolean dropped = action == MotionEvent.ACTION_UP;
+            if (dropped) {
+                dragging = -1;
+                if (s == selected) {
+                    invalidate();
+                    return true;
+                }
+            }
             if (selected >= 0) {
                 String move = name(selected) + name(s);
                 if (legal.contains(move + "q")) {
@@ -658,30 +678,31 @@ public class MainActivity extends Activity {
                     return true;
                 }
             }
-            selected = s;
+            if (!dropped) selected = s;
             invalidate();
             return true;
         }
     }
 
     private static class Glow extends View {
-        private final Bitmap picture = Bitmap.createBitmap(360, 240, Bitmap.Config.ARGB_8888);
+        private final Bitmap picture = Bitmap.createBitmap(420, 300, Bitmap.Config.ARGB_8888);
         private final Rect area = new Rect();
+        private final Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
 
         Glow(Context context) {
             super(context);
         }
 
         void show(int[] pixels) {
-            picture.setPixels(pixels, 0, 360, 0, 0, 360, 240);
+            picture.setPixels(pixels, 0, 420, 0, 0, 420, 300);
             invalidate();
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            int width = Math.min(getWidth(), getHeight() * 3 / 2), left = (getWidth() - width) / 2;
-            area.set(left, 0, left + width, width * 2 / 3);
-            canvas.drawBitmap(picture, null, area, null);
+            int width = Math.min(getWidth(), getHeight() * 7 / 5), left = (getWidth() - width) / 2, height = width * 5 / 7;
+            area.set(left, (getHeight() - height) / 2, left + width, (getHeight() + height) / 2);
+            canvas.drawBitmap(picture, null, area, smooth);
         }
     }
 }
