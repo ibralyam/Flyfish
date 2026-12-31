@@ -255,6 +255,17 @@ fn marks(p: &Chess) -> String {
     format!("marks {}", list.join(" "))
 }
 
+fn san(words: &[&str]) -> String {
+    let at = words.iter().position(|w| *w == "moves").unwrap_or(words.len());
+    let Some((mut p, _)) = position(&["position"].iter().chain(&words[1..at]).copied().collect::<Vec<_>>()) else { return String::new() };
+    let mut out = vec![];
+    for w in words.iter().skip(at + 1) {
+        let Some(m) = w.parse::<shakmaty::uci::UciMove>().ok().and_then(|u| u.to_move(&p).ok()) else { break };
+        out.push(shakmaty::san::SanPlus::from_move_and_play_unchecked(&mut p, &m).to_string());
+    }
+    out.join(" ")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let brain = load(args.get(1).map(PathBuf::from));
@@ -303,10 +314,11 @@ fn main() {
             }
             Some("ucinewgame") => { engine.hist.clear(); let (p, h) = position(&["position", "startpos"]).unwrap(); engine.set(p, h); }
             Some("position") => match position(&w) { Some((p, h)) => engine.set(p, h), None => println!("info string bad position") },
+            Some("san") => println!("san {}", san(&w)),
             Some("state") => println!("{}", state(&engine.pos, &engine.hist)),
             Some("marks") => println!("{}", marks(&engine.pos)),
             Some("glow") => if let Ok(b) = &engine.brain {
-                println!("glow {}", b.glow(64, 40, w.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0)).iter().map(u8::to_string).collect::<Vec<_>>().join(" "));
+                println!("glow {}", b.glow(360, 240, w.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0)).iter().map(|v| format!("{v:02x}")).collect::<String>());
             },
             Some("go") => if !engine.go(&w, &rx) { break; },
             Some("quit") => break,
