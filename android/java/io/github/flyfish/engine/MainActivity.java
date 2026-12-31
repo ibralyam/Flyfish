@@ -577,7 +577,7 @@ public class MainActivity extends Activity {
                         if (row == 7) canvas.drawText(name(s).substring(0, 1), x + size * 0.88f, y + size * 0.95f, paint);
                         if (column == 0) canvas.drawText(name(s).substring(1), x + size * 0.1f, y + size * 0.22f, paint);
                     }
-                    if (p != ' ') {
+                    if (p != ' ' && s != dragging && !(s == moving && progress < 1)) {
                         paint.setTextSize(size * 0.78f);
                         paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
                         String glyph = "\u265a\u265b\u265c\u265d\u265e\u265f".charAt("kqrbnp".indexOf(Character.toLowerCase(p))) + "\ufe0e";
@@ -589,6 +589,19 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+            if (moving >= 0 && progress < 1 && piece(moving) != ' ') {
+                float[] a = centre(from, size, left), b = centre(moving, size, left);
+                glyph(canvas, piece(moving), a[0] + (b[0] - a[0]) * progress, a[1] + (b[1] - a[1]) * progress, size);
+            }
+            if (dragging >= 0 && piece(dragging) != ' ') glyph(canvas, piece(dragging), dragX, dragY - size * 0.5f, size * 1.3f);
+            if (evalBar && left > 8) {
+                float share = 0.5f + (float) Math.tanh(centipawns / 400.0) / 2, width = Math.min(left - 2, size * 0.2f);
+                paint.setColor(0xff222222);
+                canvas.drawRect(0, 0, width, getHeight(), paint);
+                paint.setColor(0xffeeeeee);
+                if (upright()) canvas.drawRect(0, getHeight() * (1 - share), width, getHeight(), paint);
+                else canvas.drawRect(0, 0, width, getHeight() * share, paint);
+            }
             if (showMarks) marks(canvas, size, left);
             if (hint.length() >= 4) {
                 float[] a = centre(index(hint), size, left), b = centre(index(hint.substring(2)), size, left);
@@ -597,6 +610,13 @@ public class MainActivity extends Activity {
                 canvas.drawLine(a[0], a[1], b[0], b[1], paint);
                 canvas.drawCircle(b[0], b[1], size * 0.2f, paint);
             }
+        }
+
+        private void glyph(Canvas canvas, char p, float x, float y, float size) {
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(size * 0.78f);
+            paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
+            canvas.drawText("\u265a\u265b\u265c\u265d\u265e\u265f".charAt("kqrbnp".indexOf(Character.toLowerCase(p))) + "\ufe0e", x, y + size * 0.28f, paint);
         }
 
         private void marks(Canvas canvas, float size, float left) {
