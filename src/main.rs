@@ -292,7 +292,8 @@ fn main() {
         match w.first().copied() {
             Some("uci") => {
                 println!("id name FlyFish 0.3\nid author port of cesp99/fly-chess");
-                println!("option name Threads type spin default 4 min 1 max 16\noption name Guard type spin default 4 min 0 max 6\noption name Ponder type check default false\noption name NNUE type check default true\noption name EvalFile type string default <empty>\nuciok");
+                println!("info string nnue {}", if engine.net.is_some() { "loaded" } else { "missing" });
+                println!("option name Threads type spin default 4 min 1 max 16\noption name Guard type spin default 4 min 0 max 6\noption name Ponder type check default false\noption name NNUE type check default true\noption name Use NNUE type check default true\noption name EvalFile type string default <empty>\nuciok");
             }
             Some("isready") => {
                 if let Err(e) = &engine.brain { println!("info string {e}"); }
