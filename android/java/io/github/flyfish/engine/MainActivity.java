@@ -1,6 +1,12 @@
 package io.github.flyfish.engine;
 
 import android.app.Activity;
+import java.io.FileInputStream;
+import java.io.File;
+import java.io.DataInputStream;
+import android.widget.HorizontalScrollView;
+import android.media.ToneGenerator;
+import android.media.AudioManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -44,7 +50,12 @@ public class MainActivity extends Activity {
     private SharedPreferences saved;
     private Board board;
     private Glow glow;
-    private TextView status, detail, record;
+    private TextView status, detail, info;
+    private LinearLayout chips;
+    private HorizontalScrollView strip;
+    private float pitch = 0, touchY = 0, value = 0;
+    private int step = 0;
+    private ToneGenerator tone;
     private String startFen = "", fen = START, state = "play", sans = "", hint = "", evaluation = "", line = "";
     private List<String> legal = new ArrayList<>();
     private String[] marks = new String[0];
@@ -52,16 +63,22 @@ public class MainActivity extends Activity {
     private boolean white = true, flipped, nnue = true, hasNetwork = true, showMarks, coordinates = true, dots = true,
             lastMove = true, evalBar = true, showLine = true, autoFlip, vibrate = true, awake, brain = true, finished;
     private float yaw = 0, touch = 0;
-    private boolean drawing = false, held = false, lit = false, thinking = false;
+    private boolean drawing = false, held = false, lit = false, thinking = false, spinning = true;
+    private String drawn = "";
 
     private final Runnable spin = new Runnable() {
         @Override
         public void run() {
-            if (!thinking && !drawing && lit && brain && !held) {
-                yaw += 0.08f;
-                redraw();
+            if (!thinking && !drawing && brain) {
+                if (lit && step < 15) step++;
+                if (spinning && !held) yaw += 0.03f;
+                String view = yaw + " " + pitch + " " + step;
+                if (!view.equals(drawn)) {
+                    drawn = view;
+                    redraw();
+                }
             }
-            glow.postDelayed(this, 200);
+            glow.postDelayed(this, 80);
         }
     };
 
