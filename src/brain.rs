@@ -87,10 +87,12 @@ impl Brain {
         let rz = range(axes[2]);
         let unit = (rx.1 - rx.0).max(1e-6);
         let (sin, cos) = yaw.sin_cos();
+        let fit = 0.94 / ((ry.1 - ry.0) / unit * width as f32 / height as f32).max(1.0);
         for (i, &v) in h.iter().enumerate() {
             let across = (xyz[i * 3 + axes[0]] - (rx.0 + rx.1) / 2.0) / unit * cos + (xyz[i * 3 + axes[2]] - (rz.0 + rz.1) / 2.0) / unit * sin;
-            let px = ((across * 0.9 + 0.5).clamp(0.0, 1.0) * (width - 1) as f32) as usize;
-            let py = ((xyz[i * 3 + axes[1]] - ry.0) / (ry.1 - ry.0 + 1e-6) * (height - 1) as f32) as usize;
+            let px = ((across * fit + 0.5).clamp(0.0, 1.0) * (width - 1) as f32) as usize;
+            let down = (xyz[i * 3 + axes[1]] - (ry.0 + ry.1) / 2.0) / unit * width as f32 / height as f32;
+            let py = ((down * fit + 0.5).clamp(0.0, 1.0) * (height - 1) as f32) as usize;
             sum[py * width + px] += v;
             count[py * width + px] += 1.0;
         }
