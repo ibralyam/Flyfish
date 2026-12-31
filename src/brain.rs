@@ -76,27 +76,40 @@ impl Brain {
         }
     }
 
-    pub fn glow(&self, width: usize, height: usize, yaw: f32) -> Vec<u8> {
-        let (xyz, h) = (self.f("positions"), self.last.lock().map(|v| v.clone()).unwrap_or_default());
-        if h.is_empty() || xyz.len() < h.len() * 3 { return Vec::new(); }
-        let range = |a: usize| xyz.iter().skip(a).step_by(3).fold((f32::MAX, f32::MIN), |r, &v| (r.0.min(v), r.1.max(v)));
-        let mut axes = [0, 1, 2];
-        axes.sort_by(|&a, &b| (range(b).1 - range(b).0).total_cmp(&(range(a).1 - range(a).0)));
-        let (rx, ry) = (range(axes[0]), range(axes[1]));
-        let (mut sum, mut count) = (vec![0f32; width * height], vec![0f32; width * height]);
-        let rz = range(axes[2]);
-        let unit = (rx.1 - rx.0).max(1e-6);
-        let (sin, cos) = yaw.sin_cos();
-        let fit = 0.94 / ((ry.1 - ry.0) / unit * width as f32 / height as f32).max(1.0);
-        for (i, &v) in h.iter().enumerate() {
-            let across = (xyz[i * 3 + axes[0]] - (rx.0 + rx.1) / 2.0) / unit * cos + (xyz[i * 3 + axes[2]] - (rz.0 + rz.1) / 2.0) / unit * sin;
-            let px = ((across * fit + 0.5).clamp(0.0, 1.0) * (width - 1) as f32) as usize;
-            let down = (xyz[i * 3 + axes[1]] - (ry.0 + ry.1) / 2.0) / unit * width as f32 / height as f32;
-            let py = ((down * fit + 0.5).clamp(0.0, 1.0) * (height - 1) as f32) as usize;
-            sum[py * width + px] += v;
-            count[py * width + px] += 1.0;
+    pub fn glow(&self, yaw: f32, pitch: f32, step: usize) -> Vec<u8> {
+        const W: usize = 420;
+        const H: usize = 300;
+        let xyz = self.f("positions");
+        let n = xyz.len() / 3;
+        if n == 0 { return Vec::new(); }
+        let mut range = [(f32::MAX, f32::MIN); 3];
+        for p in xyz.chunks_exact(3) { for a in 0..3 { range[a] = (range[a].0.min(p[a]), range[a].1.max(p[a])); } }
+        let span = |a: usize| range[a].1 - range[a].0;
+        let mut axes = [2, 1, 0];
+        axes.sort_by(|&a, &b| span(b).total_cmp(&span(a)));
+        let unit = span(axes[0]).max(1e-6);
+        let frames = self.frames.lock().ok();
+        let h = frames.as_ref().and_then(|f| f.get(step.min(f.len().saturating_sub(1)))).filter(|h| h.len() == n);
+        let ((s, c), (sp, cp)) = (yaw.sin_cos(), pitch.sin_cos());
+        let (mut count, mut sum) = (vec![0f32; W * H], vec![0f32; W * H]);
+        for (i, p) in xyz.chunks_exact(3).enumerate() {
+            let at = |k: usize| (p[axes[k]] - (range[axes[k]].0 + range[axes[k]].1) / 2.0) / unit;
+            let (x, z) = (at(0) * c + at(2) * s, at(2) * c - at(0) * s);
+            let y = at(1) * cp - z * sp;
+            let px = ((x * H as f32 * 0.95 + W as f32 / 2.0) as isize).clamp(0, W as isize - 1) as usize;
+            let py = ((y * H as f32 * 0.95 + H as f32 / 2.0) as isize).clamp(0, H as isize - 1) as usize;
+            count[py * W + px] += 1.0;
+            if let Some(h) = h { sum[py * W + px] += h[i]; }
         }
-        sum.iter().zip(&count).map(|(&s, &c)| if c == 0.0 { 0 } else { (((1.0 + 10.0 * s / c).ln() / 2.5).clamp(0.02, 1.0) * 255.0) as u8 }).collect()
+        let mut rgb = Vec::with_capacity(W * H * 3);
+        for (&k, &total) in count.iter().zip(&sum) {
+            let dim = (k / 6.0).min(1.0);
+            let heat = ((10.0 * total / k.max(1.0)).ln_1p() / 2.5).clamp(0.0, 1.0);
+            for (base, shift) in [(0.12, 0.0), (0.2, 1.0), (0.4, 2.0)] {
+                rgb.push(((dim * base as f32).max((heat * 3.0 - shift).clamp(0.0, 1.0)) * 255.0) as u8);
+            }
+        }
+        rgb
     }
 
     pub fn choose(&self, x: &[f32], wanted: &[usize]) -> (Vec<f32>, f32) {
