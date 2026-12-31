@@ -454,47 +454,35 @@ public class MainActivity extends Activity {
         return value ? "on" : "off";
     }
 
+    private void newGame() {
+        Ui.Sheet sheet = new Ui.Sheet(this, "New game");
+        sheet.choose("Opponent", new String[] {"Fly", "Friend", "Watch", "Analyse"}, mode, i -> mode = i);
+        sheet.choose("Your colour", new String[] {"White", "Black"}, white ? 0 : 1, i -> white = i == 0);
+        sheet.choose("Time per move", new String[] {"1 s", "3 s", "10 s", "30 s"}, time, i -> time = i);
+        sheet.choose("Fly guard", new String[] {"Pure", "2", "4", "6"}, level / 2, i -> level = i * 2);
+        sheet.action("Start", () -> { flipped = false; restart(); });
+        sheet.show();
+    }
+
     private void menu() {
-        String[] items = {"Play White", "Play Black", "Mode: " + MODES[mode], "Flip board", "Think time: " + TIMES[time] / 1000 + "s",
-                "Fly level (Guard): " + level, "NNUE: " + (hasNetwork ? flag(nnue) : "not built in"), "Marks: " + flag(showMarks),
-                "Coordinates: " + flag(coordinates), "Legal move dots: " + flag(dots), "Last move: " + flag(lastMove),
-                "Evaluation: " + flag(evalBar), "Engine line: " + flag(showLine), "Board theme: " + (theme + 1),
-                "Auto flip (two players): " + flag(autoFlip), "Vibration: " + flag(vibrate), "Keep screen on: " + flag(awake),
-                "Brain view: " + flag(brain), "Copy FEN", "Paste FEN", "Copy PGN", "Share PGN", "Resign", "Offer draw"};
-        new AlertDialog.Builder(this).setItems(items, (dialog, which) -> {
-            switch (which) {
-                case 0: white = true; flipped = false; mode = 0; restart(); break;
-                case 1: white = false; flipped = false; mode = 0; restart(); break;
-                case 2: mode = (mode + 1) % MODES.length; finished = false; break;
-                case 3: flipped = !flipped; break;
-                case 4: time = (time + 1) % TIMES.length; break;
-                case 5: level = (level + 2) % 8; break;
-                case 6: nnue = !nnue; break;
-                case 7: showMarks = !showMarks; break;
-                case 8: coordinates = !coordinates; break;
-                case 9: dots = !dots; break;
-                case 10: lastMove = !lastMove; break;
-                case 11: evalBar = !evalBar; break;
-                case 12: showLine = !showLine; break;
-                case 13: theme = (theme + 1) % THEMES.length; break;
-                case 14: autoFlip = !autoFlip; break;
-                case 15: vibrate = !vibrate; break;
-                case 16: awake = !awake; break;
-                case 17: brain = !brain; break;
-                case 18: copy(fen + " 0 1"); break;
-                case 19: paste(); break;
-                case 20: copy(pgn()); break;
-                case 21: startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, pgn()), "Share")); break;
-                case 22: finished = true; break;
-                case 23:
-                    if (Math.abs(centipawns) < 30 && moves.size() > 40) finished = true;
-                    toast(finished ? "Draw accepted" : "The fly plays on");
-                    break;
-                default: break;
-            }
-            apply();
-            if (which != 0 && which != 1 && which != 19) changed();
-        }).show();
+        Ui.Sheet sheet = new Ui.Sheet(this, "Menu");
+        sheet.toggle(hasNetwork ? "NNUE" : "NNUE (not built in)", nnue, on -> nnue = on);
+        sheet.toggle("Board marks", showMarks, on -> showMarks = on);
+        sheet.toggle("Evaluation bar", evalBar, on -> evalBar = on);
+        sheet.toggle("Engine line", showLine, on -> showLine = on);
+        sheet.toggle("Legal move dots", dots, on -> dots = on);
+        sheet.toggle("Coordinates", coordinates, on -> coordinates = on);
+        sheet.toggle("Auto flip for two players", autoFlip, on -> autoFlip = on);
+        sheet.toggle("Vibration", vibrate, on -> vibrate = on);
+        sheet.toggle("Keep screen on", awake, on -> awake = on);
+        sheet.toggle("Brain view", brain, on -> brain = on);
+        sheet.choose("Board theme", new String[] {"Wood", "Blue", "Green"}, theme, i -> theme = i);
+        sheet.button("Copy FEN", () -> copy(fen + " 0 1"));
+        sheet.button("Paste FEN", this::paste);
+        sheet.button("Share PGN", () -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, pgn()), "Share")));
+        sheet.button("Resign", () -> { finished = true; changed(); });
+        sheet.closing(() -> { apply(); changed(); });
+        sheet.show();
     }
 
     @Override
@@ -507,6 +495,16 @@ public class MainActivity extends Activity {
     private class Board extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         int selected = -1;
+        private int moving = -1, from = -1, dragging = -1;
+        private float progress = 1, dragX, dragY;
+
+        void slide(String move) {
+            from = index(move);
+            moving = index(move.substring(2));
+            android.animation.ValueAnimator run = android.animation.ValueAnimator.ofFloat(0, 1).setDuration(160);
+            run.addUpdateListener(a -> { progress = (float) a.getAnimatedValue(); invalidate(); });
+            run.start();
+        }
 
         Board(Context context) {
             super(context);
@@ -514,7 +512,7 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onMeasure(int w, int h) {
-            int side = Math.min(MeasureSpec.getSize(w), getResources().getDisplayMetrics().heightPixels / 2);
+            int side = Math.min(MeasureSpec.getSize(w) - Ui.dp(getContext(), 16), getResources().getDisplayMetrics().heightPixels / 2);
             setMeasuredDimension(MeasureSpec.getSize(w), side);
         }
 
