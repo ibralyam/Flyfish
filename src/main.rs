@@ -319,8 +319,13 @@ fn main() {
             Some("san") => println!("san {}", san(&w)),
             Some("state") => println!("{}", state(&engine.pos, &engine.hist)),
             Some("marks") => println!("{}", marks(&engine.pos)),
+            Some("sense") => if let Ok(b) = &engine.brain {
+                println!("sense {:.2}", b.think(&planes(&engine.pos, 1)).1);
+            },
             Some("glow") => if let Ok(b) = &engine.brain {
-                println!("glow {}", b.glow(360, 240, w.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0)).iter().map(|v| format!("{v:02x}")).collect::<String>());
+                let number = |i: usize| w.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+                let saved = std::fs::write("glow.raw", b.glow(number(1), number(2), number(3) as usize));
+                println!("glow {}", if saved.is_ok() { "ok" } else { "fail" });
             },
             Some("go") => if !engine.go(&w, &rx) { break; },
             Some("quit") => break,
