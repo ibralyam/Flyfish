@@ -28,6 +28,10 @@ impl Brain {
 
     fn parse(json: &[u8], blob: Vec<u8>) -> R<Brain> {
         let h: Value = serde_json::from_slice(json)?;
+        let blob = match h["shuffle"].as_u64() {
+            Some(4) => { let quarter = blob.len() / 4; (0..quarter * 4).map(|i| blob[i % 4 * quarter + i / 4]).collect() }
+            _ => blob,
+        };
         let (mut f, mut i) = (HashMap::new(), HashMap::new());
         for a in h["arrays"].as_array().ok_or("no arrays")? {
             let name = a["name"].as_str().ok_or("name")?.to_string();
@@ -52,6 +56,8 @@ impl Brain {
         let col: &Vec<usize> = i.get("csr_indices").ok_or("indices")?;
         let w: &Vec<f32> = f.get("w").ok_or("w")?;
         let sell = Sell::new(ptr, col, w)?;
+        i.remove("csr_indices");
+        f.remove("w");
         Ok(Brain { last: Default::default(), sell, threads: std::thread::available_parallelism().map_or(1, |n| n.get()).min(4), h, f, i })
     }
     fn f(&self, n: &str) -> &[f32] { self.f.get(n).map_or(&[], |v| v) }
