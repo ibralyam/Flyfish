@@ -261,7 +261,6 @@ public class MainActivity extends Activity {
         if (text == null) throw new IOException("Engine stopped");
         String best = text.split(" ")[1];
         String last = info;
-        if (brain) shine();
         runOnUiThread(() -> {
             thinking = false;
             if (mine != generation) return;
@@ -270,6 +269,8 @@ public class MainActivity extends Activity {
                 moves.add(best);
                 at = moves.size();
                 if (vibrate) board.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 40);
+                board.slide(best);
                 changed();
             } else {
                 hint = best;
@@ -294,7 +295,7 @@ public class MainActivity extends Activity {
         String turn = whiteTurn ? "White" : "Black";
         String text = finished ? "Game over" : over ? state : at < moves.size() ? "Review " + at + "/" + moves.size()
                 : flyTurn ? "The fly is thinking..." : turn + " to move" + (state.equals("check") ? " (check)" : "");
-        status.setText(MODES[mode] + " \u00b7 " + text);
+        status.setText(text + "  \u00b7  " + MODES[mode]);
         int material = 0;
         for (char c : fen.split(" ")[0].toCharArray()) {
             int i = "pnbrq".indexOf(Character.toLowerCase(c));
