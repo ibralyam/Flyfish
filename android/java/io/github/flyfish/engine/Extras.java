@@ -1,6 +1,18 @@
 package io.github.flyfish.engine;
 
 import android.app.AlertDialog;
+import android.widget.ScrollView;
+import android.widget.LinearLayout;
+import android.widget.ImageView;
+import android.widget.FrameLayout;
+import android.view.Window;
+import android.view.Gravity;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.Rect;
+import android.graphics.BitmapFactory;
+import android.graphics.Bitmap;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -53,30 +65,112 @@ final class Extras {
         return best;
     }
 
+    static int drawable(Context c, String name) {
+        return c.getResources().getIdentifier(name, "drawable", c.getPackageName());
+    }
+
     static void drawer(MainActivity m) {
-        Ui.Sheet s = new Ui.Sheet(m, "FlyFish");
-        s.button("New game", m::newGame);
-        s.button("Continue from here", () -> {
-            while (m.moves.size() > m.at) m.moves.remove(m.moves.size() - 1);
+        Dialog dialog = new Dialog(m);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout body = Ui.column(m);
+        body.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[] {0xff1c0d06, 0xff4a2210, 0xff1c0d06}));
+        body.setPadding(Ui.dp(m, 10), Ui.dp(m, 28), Ui.dp(m, 10), Ui.dp(m, 16));
+        FrameLayout head = new FrameLayout(m);
+        LinearLayout brand = Ui.column(m);
+        brand.setGravity(Gravity.CENTER_HORIZONTAL);
+        ImageView logo = new ImageView(m);
+        logo.setImageResource(drawable(m, "icon"));
+        brand.addView(logo, new LinearLayout.LayoutParams(Ui.dp(m, 64), Ui.dp(m, 64)));
+        TextView name = Ui.text(m, 20, Ui.TEXT), sub = Ui.text(m, 13, Ui.ACCENT);
+        name.setText("FlyFish");
+        sub.setText("Fruit fly engine " + version(m));
+        brand.addView(name);
+        brand.addView(sub);
+        head.addView(brand, new FrameLayout.LayoutParams(-1, -2));
+        ImageView up = icon(m, "up", 0xff6ea8fe);
+        up.setOnClickListener(v -> update(m));
+        head.addView(up, new FrameLayout.LayoutParams(Ui.dp(m, 32), Ui.dp(m, 32), Gravity.RIGHT));
+        body.addView(head);
+        row(m, body, dialog, "search", "Analysis Board", "Explore positions freely", m.mode == 3, () -> {
+            m.mode = 3;
             m.finished = false;
             m.changed();
         });
-        s.button("Analyse game (graph, ?? labels, puzzles)", m::analyseGame);
-        s.button("Evaluation graph", () -> graph(m));
-        s.button("Retry my blunders", () -> puzzle(m));
-        s.button("Game archive", () -> archive(m));
-        s.button("Save game", () -> save(m, true));
-        s.button("Import PGN from clipboard", m::importPgn);
-        s.button("Copy PGN", () -> m.copy(m.pgn()));
-        s.button("Board editor", () -> editor(m));
-        s.button("Coordinate trainer", () -> trainer(m));
-        s.button("Settings", m::menu);
-        s.button("Backup to clipboard", () -> backup(m));
-        s.button("Restore from clipboard", () -> restore(m));
-        s.button("What's new", () -> message(m, "What's new", "New icon and layout, drawer, piece set, themes, sounds, archive, PGN import, board editor, openings, analysis graph and labels, blunder puzzles, arrows, chess clock, coordinate trainer, backup, update check."));
-        s.button("Check for updates", () -> update(m));
-        s.button("About", () -> message(m, "About", "FlyFish " + version(m) + "\n\nA chess engine driven by the fruit fly connectome.\nPort of cesp99/fly-chess (MIT).\nData: FlyWire, CC BY-NC 4.0, non-commercial."));
-        s.side();
+        row(m, body, dialog, "play", "Play Chess", "Play offline against the fly", m.mode != 3, m::newGame);
+        row(m, body, dialog, "chart", "Analyse Game", "Graph, labels and puzzles", false,
+                () -> pick(m, "Analyse", new String[] {"Analyse this game", "Evaluation graph", "Retry my blunders"}, new Runnable[] {m::analyseGame, () -> graph(m), () -> puzzle(m)}));
+        row(m, body, dialog, "edit", "Board Editor", "Set up a position", false, () -> editor(m));
+        row(m, body, dialog, "box", "Games Archive", "Saved games", false,
+                () -> pick(m, "Games", new String[] {"Open archive", "Save this game", "Continue from here"}, new Runnable[] {() -> archive(m), () -> save(m, true), () -> {
+                    while (m.moves.size() > m.at) m.moves.remove(m.moves.size() - 1);
+                    m.finished = false;
+                    m.changed();
+                }}));
+        row(m, body, dialog, "target", "Openings", "Study main lines", false, () -> openings(m));
+        row(m, body, dialog, "grid", "Coordinates", "Train square names", false, () -> trainer(m));
+        row(m, body, dialog, "swap", "Import and Export", "PGN, backup, restore", false,
+                () -> pick(m, "Data", new String[] {"Import PGN", "Copy PGN", "Backup", "Restore"}, new Runnable[] {m::importPgn, () -> m.copy(m.pgn()), () -> backup(m), () -> restore(m)}));
+        View line = new View(m);
+        line.setBackgroundColor(0x33ffffff);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, Ui.dp(m, 1));
+        gap.setMargins(Ui.dp(m, 10), Ui.dp(m, 10), Ui.dp(m, 10), Ui.dp(m, 10));
+        body.addView(line, gap);
+        row(m, body, dialog, "gear", "Settings", null, false, m::menu);
+        row(m, body, dialog, "info", "About", null, false,
+                () -> message(m, "About", "FlyFish " + version(m) + "\n\nA chess engine driven by the fruit fly connectome.\nPort of cesp99/fly-chess (MIT).\nData: FlyWire, CC BY-NC 4.0, non-commercial.\nPieces: cburnett by Colin M.L. Burnett and merida by Armando Hernandez Marroquin, GPLv2+, via lichess."));
+        row(m, body, dialog, "mail", "Feedback", null, false,
+                () -> m.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ibralyam/Flyfish/issues"))));
+        ScrollView scroll = new ScrollView(m);
+        scroll.setFillViewport(true);
+        scroll.addView(body);
+        dialog.setContentView(scroll);
+        dialog.show();
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(0));
+        window.setGravity(Gravity.LEFT);
+        window.setLayout(m.getResources().getDisplayMetrics().widthPixels * 76 / 100, -1);
+    }
+
+    private static ImageView icon(Context c, String name, int colour) {
+        ImageView view = new ImageView(c);
+        view.setImageResource(drawable(c, "ic_" + name));
+        view.setColorFilter(colour);
+        return view;
+    }
+
+    private static void row(Context c, LinearLayout body, Dialog dialog, String glyph, String title, String text, boolean selected, Runnable action) {
+        LinearLayout line = Ui.row(c);
+        line.setPadding(Ui.dp(c, 14), Ui.dp(c, 9), Ui.dp(c, 10), Ui.dp(c, 9));
+        if (selected) line.setBackground(Ui.round(c, 0x446ea8fe));
+        line.addView(icon(c, glyph, selected ? 0xff6ea8fe : Ui.TEXT), new LinearLayout.LayoutParams(Ui.dp(c, 24), Ui.dp(c, 24)));
+        LinearLayout words = Ui.column(c);
+        words.setPadding(Ui.dp(c, 22), 0, 0, 0);
+        TextView top = Ui.text(c, 16, selected ? 0xff6ea8fe : Ui.TEXT);
+        top.setText(title);
+        words.addView(top);
+        if (text != null) {
+            TextView bottom = Ui.text(c, 12, 0xffb7aaa2);
+            bottom.setText(text);
+            words.addView(bottom);
+        }
+        line.addView(words);
+        line.setOnClickListener(v -> {
+            dialog.dismiss();
+            action.run();
+        });
+        body.addView(line);
+    }
+
+    private static void pick(Context c, String title, String[] names, Runnable[] actions) {
+        new AlertDialog.Builder(c).setTitle(title).setItems(names, (d, i) -> actions[i].run()).show();
+    }
+
+    private static void openings(MainActivity m) {
+        String[] names = new String[OPENINGS.length];
+        for (int i = 0; i < names.length; i++) names[i] = OPENINGS[i][1];
+        new AlertDialog.Builder(m).setTitle("Openings").setItems(names, (d, i) -> {
+            m.open("", Arrays.asList(OPENINGS[i][0].split(" ")));
+        }).show();
     }
 
     static void message(Context c, String title, String text) {
@@ -371,8 +465,24 @@ final class Extras {
 
 final class Pieces {
     private static final Path PATH = new Path();
+    private static final Bitmap[] CACHE = new Bitmap[24];
+    static Context context;
+    static int style;
 
     static void draw(Canvas c, Paint paint, char piece, float x, float y, float size) {
+        if (style < 2) {
+            int kind = "kqrbnp".indexOf(Character.toLowerCase(piece));
+            int slot = style * 12 + (Character.isUpperCase(piece) ? 0 : 6) + kind;
+            if (CACHE[slot] == null) {
+                String name = (style == 0 ? "pc_" : "pm_") + (Character.isUpperCase(piece) ? "w" : "b") + "kqrbnp".charAt(kind);
+                CACHE[slot] = BitmapFactory.decodeResource(context.getResources(), Extras.drawable(context, name));
+            }
+            paint.setFilterBitmap(true);
+            paint.setColor(0xffffffff);
+            paint.setStyle(Paint.Style.FILL);
+            c.drawBitmap(CACHE[slot], null, new Rect((int) x, (int) y, (int) (x + size), (int) (y + size)), paint);
+            return;
+        }
         PATH.rewind();
         switch (Character.toLowerCase(piece)) {
             case 'p':
