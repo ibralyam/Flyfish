@@ -488,40 +488,53 @@ public class MainActivity extends Activity {
         board.invalidate();
     }
 
-    private void jump(int ply) {
+    void jump(int ply) {
         at = Math.max(0, Math.min(moves.size(), ply));
         changed();
     }
 
-    private void restart() {
+    void restart() {
         moves.clear();
         startFen = "";
         at = 0;
         finished = false;
+        answer = "";
+        forget();
         evaluation = "";
         line = "";
         changed();
     }
 
-    private void undo() {
+    void undo() {
         int count = mode == 0 ? 2 : 1;
         for (int i = 0; i < count && !moves.isEmpty(); i++) moves.remove(moves.size() - 1);
         finished = false;
         jump(moves.size());
     }
 
-    private void play(String move) {
+    void play(String move) {
+        if (!answer.isEmpty()) {
+            toast(move.startsWith(answer) || answer.startsWith(move) ? "Solved!" : "Not that one");
+            if (!answer.startsWith(move)) return;
+            answer = "";
+        }
+        if (control > 0) {
+            if (fen.split(" ")[1].equals("w")) whiteLeft += CONTROLS[control][1] * 1000L;
+            else blackLeft += CONTROLS[control][1] * 1000L;
+        }
         while (moves.size() > at) moves.remove(moves.size() - 1);
+        arrows.clear();
+        evals.keySet().removeIf(k -> k > at);
+        labels.keySet().removeIf(k -> k > at);
         moves.add(move);
         at = moves.size();
         finished = false;
         if (vibrate) board.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        tone.startTone(ToneGenerator.TONE_PROP_BEEP, 30);
         board.slide(move);
         changed();
     }
 
-    private void askHint() {
+    void askHint() {
         if (thinking || in == null) return;
         int mine = generation;
         boolean whiteTurn = fen.split(" ")[1].equals("w");
@@ -548,7 +561,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void redraw() {
+    void redraw() {
         drawing = true;
         float a = yaw, b = pitch;
         int c = step;
@@ -576,7 +589,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void sense() throws IOException {
+    void sense() throws IOException {
         in.println("sense");
         float v = Float.parseFloat(await("sense ").substring(6));
         runOnUiThread(() -> {
@@ -587,7 +600,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private String pgn() {
+    String pgn() {
         StringBuilder text = new StringBuilder("[Event \"FlyFish\"]\n");
         if (!startFen.isEmpty()) text.append("[SetUp \"1\"]\n[FEN \"").append(startFen).append("\"]\n");
         String[] names = sans.split(" ");
@@ -598,16 +611,16 @@ public class MainActivity extends Activity {
         return text.toString();
     }
 
-    private void copy(String text) {
+    void copy(String text) {
         ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("FlyFish", text));
         toast("Copied");
     }
 
-    private void toast(String text) {
+    void toast(String text) {
         Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 
-    private void paste() {
+    void paste() {
         ClipData clip = ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip();
         String text = clip == null ? "" : String.valueOf(clip.getItemAt(0).getText()).trim();
         String[] fields = text.split(" ");
@@ -622,21 +635,22 @@ public class MainActivity extends Activity {
         changed();
     }
 
-    private String flag(boolean value) {
+    String flag(boolean value) {
         return value ? "on" : "off";
     }
 
-    private void newGame() {
+    void newGame() {
         Ui.Sheet sheet = new Ui.Sheet(this, "New game");
         sheet.choose("Opponent", new String[] {"Fly", "Friend", "Watch", "Analyse"}, mode, i -> mode = i);
         sheet.choose("Your colour", new String[] {"White", "Black"}, white ? 0 : 1, i -> white = i == 0);
         sheet.choose("Time per move", new String[] {"1 s", "3 s", "10 s", "30 s"}, time, i -> time = i);
         sheet.choose("Fly guard", new String[] {"Pure", "2", "4", "6"}, level / 2, i -> level = i * 2);
+        sheet.choose("Clock", new String[] {"None", "1+0", "3+2", "10+0"}, control, i -> control = i);
         sheet.action("Start", () -> { flipped = false; restart(); });
         sheet.show();
     }
 
-    private void menu() {
+    void menu() {
         Ui.Sheet sheet = new Ui.Sheet(this, "Menu");
         sheet.toggle(hasNetwork ? "NNUE" : "NNUE (not built in)", nnue, on -> nnue = on);
         sheet.toggle("Board marks", showMarks, on -> showMarks = on);
@@ -648,7 +662,11 @@ public class MainActivity extends Activity {
         sheet.toggle("Vibration", vibrate, on -> vibrate = on);
         sheet.toggle("Keep screen on", awake, on -> awake = on);
         sheet.toggle("Brain view", brain, on -> brain = on);
-        sheet.choose("Board theme", new String[] {"Wood", "Blue", "Green"}, theme, i -> theme = i);
+        sheet.toggle("Sounds", sound, on -> sound = on);
+        sheet.toggle("Flat piece set", flat, on -> flat = on);
+        sheet.toggle("Draw arrows by dragging", drawArrows, on -> { drawArrows = on; arrows.clear(); });
+        sheet.choose("Board colour", new String[] {"Wood", "Blue", "Green", "Grey", "Rose", "Sand"}, theme, i -> theme = i);
+        sheet.choose("Animation", new String[] {"Off", "Fast", "Normal", "Slow"}, speed, i -> speed = i);
         sheet.button("Copy FEN", () -> copy(fen + " 0 1"));
         sheet.button("Paste FEN", this::paste);
         sheet.button("Share PGN", () -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, pgn()), "Share")));
