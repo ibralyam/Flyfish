@@ -333,7 +333,7 @@ public class MainActivity extends Activity {
                 .putBoolean("nnue", nnue).putBoolean("marks", showMarks).putBoolean("coordinates", coordinates)
                 .putBoolean("dots", dots).putBoolean("last", lastMove).putBoolean("evalbar", evalBar)
                 .putBoolean("line", showLine).putBoolean("autoflip", autoFlip).putBoolean("vibrate", vibrate)
-                .putBoolean("awake", awake).putBoolean("brain", brain).putBoolean("sound", sound).putBoolean("flat", flat).putBoolean("arrows", drawArrows).putInt("speed", speed).putInt("control", control).apply();
+                .putBoolean("awake", awake).putBoolean("brain", brain).putBoolean("sound", sound).putInt("pieces", pieces).putBoolean("spin", spinning).putBoolean("arrows", drawArrows).putInt("speed", speed).putInt("control", control).apply();
         super.onPause();
     }
 
@@ -579,7 +579,6 @@ public class MainActivity extends Activity {
                     }
                     runOnUiThread(() -> {
                         glow.show(pixels);
-                        info.setText((lit ? "Step " + (c + 1) + "/16  value " + String.format("%+.2f", value) + ". " : "") + "Drag to rotate. Tap here: auto rotate " + flag(spinning) + ".");
                     });
                 }
             } catch (IOException e) {
@@ -663,7 +662,8 @@ public class MainActivity extends Activity {
         sheet.toggle("Keep screen on", awake, on -> awake = on);
         sheet.toggle("Brain view", brain, on -> brain = on);
         sheet.toggle("Sounds", sound, on -> sound = on);
-        sheet.toggle("Flat piece set", flat, on -> flat = on);
+        sheet.choose("Pieces", new String[] {"Classic", "Merida", "Flat"}, pieces, i -> { pieces = i; Pieces.style = i; });
+        sheet.toggle("Auto rotate brain", spinning, on -> spinning = on);
         sheet.toggle("Draw arrows by dragging", drawArrows, on -> { drawArrows = on; arrows.clear(); });
         sheet.choose("Board colour", new String[] {"Wood", "Blue", "Green", "Grey", "Rose", "Sand"}, theme, i -> theme = i);
         sheet.choose("Animation", new String[] {"Off", "Fast", "Normal", "Slow"}, speed, i -> speed = i);
