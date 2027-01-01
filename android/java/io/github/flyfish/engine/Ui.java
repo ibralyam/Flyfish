@@ -62,6 +62,12 @@ final class Ui {
         return view;
     }
 
+    static LinearLayout.LayoutParams spaced(Context context, int width, int weight) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, -2, weight);
+        params.setMargins(dp(context, 3), dp(context, 4), dp(context, 3), dp(context, 4));
+        return params;
+    }
+
     static View icon(Context context, String glyph, String label, Runnable action) {
         LinearLayout view = column(context);
         view.setGravity(Gravity.CENTER);
@@ -115,7 +121,7 @@ final class Ui {
                         other.setBackground(round(context, j == index ? ACCENT : CHIP));
                     }
                 });
-                line.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
+                line.addView(chip, spaced(context, 0, 1));
             }
             body.addView(line);
         }
@@ -136,7 +142,7 @@ final class Ui {
                 dialog.dismiss();
                 action.run();
             });
-            body.addView(view, new LinearLayout.LayoutParams(-1, -2));
+            body.addView(view, spaced(context, -1, 0));
         }
 
         void action(String label, Runnable run) {
@@ -148,6 +154,14 @@ final class Ui {
 
         void closing(Runnable run) {
             dialog.setOnDismissListener(d -> run.run());
+        }
+
+        void side() {
+            dialog.show();
+            Window window = dialog.getWindow();
+            window.setBackgroundDrawable(new ColorDrawable(CARD));
+            window.setGravity(Gravity.LEFT);
+            window.setLayout(context.getResources().getDisplayMetrics().widthPixels * 78 / 100, -1);
         }
 
         void show() {
