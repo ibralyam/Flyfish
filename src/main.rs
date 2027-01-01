@@ -266,6 +266,17 @@ fn san(words: &[&str]) -> String {
     out.join(" ")
 }
 
+fn from_san(words: &[&str]) -> String {
+    let mut p = Chess::default();
+    let mut out = vec![];
+    for w in words {
+        let Some(m) = w.parse::<shakmaty::san::SanPlus>().ok().and_then(|s| s.san.to_move(&p).ok()) else { break };
+        out.push(uci(&m));
+        p.play_unchecked(&m);
+    }
+    out.join(" ")
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let brain = load(args.get(1).map(PathBuf::from));
