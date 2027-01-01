@@ -702,7 +702,7 @@ public class MainActivity extends Activity {
 
         @Override
         protected void onMeasure(int w, int h) {
-            int side = Math.min(MeasureSpec.getSize(w) - Ui.dp(getContext(), 16), getResources().getDisplayMetrics().heightPixels / 2);
+            int side = Math.min(MeasureSpec.getSize(w) - Ui.dp(getContext(), 10), getResources().getDisplayMetrics().heightPixels / 2);
             setMeasuredDimension(MeasureSpec.getSize(w), side);
         }
 
@@ -807,14 +807,7 @@ public class MainActivity extends Activity {
         }
 
         private void glyph(Canvas canvas, char p, float x, float y, float size) {
-            if (flat) {
-                Pieces.draw(canvas, paint, p, x - size / 2, y - size / 2, size);
-                return;
-            }
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(size * 0.78f);
-            paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
-            canvas.drawText("\u265a\u265b\u265c\u265d\u265e\u265f".charAt("kqrbnp".indexOf(Character.toLowerCase(p))) + "\ufe0e", x, y + size * 0.28f, paint);
+            Pieces.draw(canvas, paint, p, x - size / 2, y - size / 2, size);
         }
 
         private void marks(Canvas canvas, float size, float left) {
