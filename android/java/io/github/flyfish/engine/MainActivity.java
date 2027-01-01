@@ -39,34 +39,188 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
     private static final String[] MODES = {"vs Fly", "Two players", "Fly vs Fly", "Analysis"};
-    private static final int[][] THEMES = {{0xff8d7b6c, 0xff4a3b33}, {0xff7f9bb5, 0xff3d5670}, {0xff7fa06a, 0xff3f5b35}};
+    private static final int[][] THEMES = {{0xff8d7b6c, 0xff4a3b33}, {0xff7f9bb5, 0xff3d5670}, {0xff7fa06a, 0xff3f5b35}, {0xff9a9ea6, 0xff555a63}, {0xffb98590, 0xff6b3f4a}, {0xffd9c29a, 0xff9a7b4f}};
     private static final int[] TIMES = {1000, 3000, 10000, 30000};
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final List<String> moves = new ArrayList<>();
-    private Process process;
-    private BufferedReader out;
-    private volatile PrintWriter in;
-    private volatile int generation = 0;
-    private SharedPreferences saved;
-    private Board board;
-    private Glow glow;
-    private TextView status, detail, info;
-    private LinearLayout chips;
-    private HorizontalScrollView strip;
-    private float pitch = 0, touchY = 0, value = 0;
-    private int step = 0;
-    private ToneGenerator tone;
-    private String startFen = "", fen = START, state = "play", sans = "", hint = "", evaluation = "", line = "";
-    private List<String> legal = new ArrayList<>();
-    private String[] marks = new String[0];
-    private int at, mode, time, level = 4, theme, centipawns;
-    private boolean white = true, flipped, nnue = true, hasNetwork = true, showMarks, coordinates = true, dots = true,
+    final ExecutorService worker = Executors.newSingleThreadExecutor();
+    final List<String> moves = new ArrayList<>();
+    Process process;
+    BufferedReader out;
+    volatile PrintWriter in;
+    volatile int generation = 0;
+    SharedPreferences saved;
+    Board board;
+    Glow glow;
+    TextView status, detail, info;
+    LinearLayout chips;
+    HorizontalScrollView strip;
+    float pitch = 0, touchY = 0, value = 0;
+    int step = 0;
+    ToneGenerator tone;
+    String startFen = "", fen = START, state = "play", sans = "", hint = "", evaluation = "", line = "";
+    List<String> legal = new ArrayList<>();
+    String[] marks = new String[0];
+    int at, mode, time, level = 4, theme, centipawns;
+    boolean white = true, flipped, nnue = true, hasNetwork = true, showMarks, coordinates = true, dots = true,
             lastMove = true, evalBar = true, showLine = true, autoFlip, vibrate = true, awake, brain = true, finished;
-    private float yaw = 0, touch = 0;
-    private boolean drawing = false, held = false, lit = false, thinking = false, spinning = true;
-    private String drawn = "";
+    float yaw = 0, touch = 0;
+    boolean drawing = false, held = false, lit = false, thinking = false, spinning = true;
+    String drawn = "";
+    final java.util.HashMap<Integer, Integer> evals = new java.util.HashMap<>();
+    final java.util.HashMap<Integer, String> labels = new java.util.HashMap<>();
+    final List<int[]> arrows = new ArrayList<>();
+    String answer = "";
+    boolean drawArrows = false, sound = true, flat = true;
+    int speed = 2, control = 0;
+    long whiteLeft, blackLeft, stamp;
+    static final int[][] CONTROLS = {{0, 0}, {60, 0}, {180, 2}, {600, 0}};
+    final Runnable clock = new Runnable() {
+        @Override
+        public void run() {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (control > 0 && !finished && !moves.isEmpty() && at == moves.size() && mode < 2 && (state.equals("play") || state.equals("check"))) {
+                if (fen.split(" ")[1].equals("w")) whiteLeft -= now - stamp;
+                else blackLeft -= now - stamp;
+                if (whiteLeft <= 0 || blackLeft <= 0) {
+                    finished = true;
+                    toast((whiteLeft <= 0 ? "White" : "Black") + " lost on time");
+                    changed();
+                }
+            }
+            stamp = now;
+            clockText.setText(control == 0 ? "" : "White " + mmss(whiteLeft) + "     Black " + mmss(blackLeft));
+            clockText.postDelayed(this, 200);
+        }
+    };
+    TextView clockText;
 
-    private final Runnable spin = new Runnable() {
+    static String mmss(long ms) {
+        long s = Math.max(0, ms) / 1000;
+        return String.format("%d:%02d", s / 60, s % 60);
+    }
+
+    void open(String start, List<String> list) {
+        moves.clear();
+        moves.addAll(list);
+        moves.remove("");
+        startFen = start;
+        at = moves.size();
+        finished = false;
+        if (!list.isEmpty()) mode = 3;
+        forget();
+        changed();
+    }
+
+    void forget() {
+        evals.clear();
+        labels.clear();
+        arrows.clear();
+        whiteLeft = blackLeft = CONTROLS[control][0] * 1000L;
+    }
+
+    void tryFen(String text) {
+        worker.execute(() -> {
+            try {
+                in.println("check " + text);
+                boolean fine = await("check ").endsWith("ok");
+                runOnUiThread(() -> {
+                    if (fine) open(text, new ArrayList<>());
+                    else toast("Illegal position");
+                });
+            } catch (IOException e) {
+                fail(e);
+            }
+        });
+    }
+
+    void importPgn() {
+        ClipData clip = ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip();
+        String text = clip == null ? "" : String.valueOf(clip.getItemAt(0).getText());
+        String body = text.replaceAll("(?m)^\\[.*\\]$", " ").replaceAll("\\{[^}]*\\}|\\([^)]*\\)|\\d+\\.+|1-0|0-1|1/2-1/2|\\*|[!?]", " ").trim();
+        worker.execute(() -> {
+            try {
+                in.println("fromsan " + body.replaceAll("\\s+", " "));
+                String found = await("fromsan").substring(7).trim();
+                runOnUiThread(() -> {
+                    if (found.isEmpty()) toast("No PGN in the clipboard");
+                    else open("", Arrays.asList(found.split(" ")));
+                });
+            } catch (IOException e) {
+                fail(e);
+            }
+        });
+    }
+
+    void analyseGame() {
+        if (moves.isEmpty() || thinking) return;
+        int mine = generation;
+        thinking = true;
+        List<String> all = new ArrayList<>(moves);
+        String origin = startFen.isEmpty() ? "startpos" : "fen " + startFen;
+        worker.execute(() -> {
+            try {
+                Integer before = null;
+                String beforeBest = "", beforeFen = "";
+                StringBuilder puzzles = new StringBuilder();
+                for (int i = 0; i <= all.size() && mine == generation; i++) {
+                    in.println("position " + origin + (i == 0 ? "" : " moves " + android.text.TextUtils.join(" ", all.subList(0, i))));
+                    in.println("state");
+                    String[] parts = await("state ").substring(6).split("\\|", -1);
+                    boolean whiteTurn = parts[0].split(" ")[1].equals("w");
+                    int score = parts[2].equals("checkmate") ? (whiteTurn ? -10000 : 10000) : 0;
+                    String best = "";
+                    if (parts[2].equals("play") || parts[2].equals("check")) {
+                        in.println("go movetime 400");
+                        String line;
+                        while ((line = out.readLine()) != null && !line.startsWith("bestmove")) {
+                            String[] w = line.split(" ");
+                            for (int k = 0; k + 1 < w.length; k++) if (w[k].equals("cp")) score = Integer.parseInt(w[k + 1]) * (whiteTurn ? 1 : -1);
+                        }
+                        if (line != null) best = line.split(" ")[1];
+                    }
+                    String label = "";
+                    if (before != null) {
+                        int drop = (before - score) * (whiteTurn ? -1 : 1);
+                        label = drop >= 200 ? "??" : drop >= 90 ? "?" : all.get(i - 1).equals(beforeBest) && drop < -40 ? "!" : "";
+                        if (label.equals("??") && !beforeBest.isEmpty() && !beforeBest.equals(all.get(i - 1))) puzzles.append(beforeFen).append(" 0 1|").append(beforeBest).append('\n');
+                    }
+                    before = score;
+                    beforeBest = best;
+                    beforeFen = parts[0];
+                    int ply = i, value = score;
+                    String tag = label;
+                    runOnUiThread(() -> {
+                        if (mine != generation) return;
+                        evals.put(ply, value);
+                        labels.put(ply, tag);
+                        status.setText("Analysing " + ply + "/" + all.size());
+                    });
+                }
+                String found = puzzles.toString();
+                runOnUiThread(() -> {
+                    thinking = false;
+                    if (!found.isEmpty()) saved.edit().putString("puzzles", found + saved.getString("puzzles", "")).apply();
+                    changed();
+                });
+            } catch (IOException e) {
+                fail(e);
+            }
+        });
+    }
+
+    void over() {
+        new AlertDialog.Builder(this).setTitle(state.equals("checkmate") ? "Checkmate" : "Draw")
+                .setPositiveButton("New game", (d, w) -> newGame()).setNeutralButton("Analyse", (d, w) -> analyseGame())
+                .setNegativeButton("Close", null).show();
+    }
+
+    void beep(String move) {
+        if (!sound) return;
+        boolean capture = sans.endsWith("x") || sans.substring(sans.lastIndexOf(' ') + 1).contains("x");
+        tone.startTone(state.equals("checkmate") ? ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD : state.equals("check") ? ToneGenerator.TONE_PROP_ACK
+                : capture ? ToneGenerator.TONE_PROP_BEEP2 : ToneGenerator.TONE_PROP_BEEP, state.equals("checkmate") ? 300 : 40);
+    }
+
+    final Runnable spin = new Runnable() {
         @Override
         public void run() {
             if (!thinking && !drawing && brain) {
@@ -96,6 +250,9 @@ public class MainActivity extends Activity {
         top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         top.addView(Ui.icon(this, "\uff0b", "New", this::newGame));
         root.addView(top);
+        clockText = Ui.text(this, 16, Ui.TEXT);
+        clockText.setPadding(Ui.dp(this, 16), 0, 0, Ui.dp(this, 4));
+        root.addView(clockText);
         board = new Board(this);
         root.addView(board, new LinearLayout.LayoutParams(-1, -2));
         detail = Ui.text(this, 13, Ui.ACCENT);
@@ -129,16 +286,19 @@ public class MainActivity extends Activity {
         LinearLayout bar = Ui.row(this);
         bar.setBackgroundColor(Ui.CARD);
         String[][] items = {{"\u2630", "Menu"}, {"\u21c5", "Flip"}, {"\u2039", "Back"}, {"\u203a", "Next"}, {"\u21b6", "Undo"}, {"\u2726", "Hint"}};
-        Runnable[] actions = {this::menu, () -> { flipped = !flipped; board.invalidate(); }, () -> jump(at - 1), () -> jump(at + 1), this::undo, this::askHint};
+        Runnable[] actions = {() -> Extras.drawer(this), () -> { flipped = !flipped; board.invalidate(); }, () -> jump(at - 1), () -> jump(at + 1), this::undo, this::askHint};
         for (int i = 0; i < items.length; i++) bar.addView(Ui.icon(this, items[i][0], items[i][1], actions[i]), new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(bar);
         tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 40);
         setContentView(root);
         apply();
+        forget();
+        stamp = android.os.SystemClock.elapsedRealtime();
+        clock.run();
         worker.execute(this::start);
     }
 
-    private void load() {
+    void load() {
         String list = saved.getString("moves", "");
         if (!list.isEmpty()) moves.addAll(Arrays.asList(list.split(" ")));
         startFen = saved.getString("fen", "");
@@ -159,6 +319,11 @@ public class MainActivity extends Activity {
         vibrate = saved.getBoolean("vibrate", true);
         awake = saved.getBoolean("awake", false);
         brain = saved.getBoolean("brain", true);
+        sound = saved.getBoolean("sound", true);
+        flat = saved.getBoolean("flat", true);
+        drawArrows = saved.getBoolean("arrows", false);
+        speed = saved.getInt("speed", 2);
+        control = saved.getInt("control", 0);
     }
 
     @Override
@@ -168,18 +333,18 @@ public class MainActivity extends Activity {
                 .putBoolean("nnue", nnue).putBoolean("marks", showMarks).putBoolean("coordinates", coordinates)
                 .putBoolean("dots", dots).putBoolean("last", lastMove).putBoolean("evalbar", evalBar)
                 .putBoolean("line", showLine).putBoolean("autoflip", autoFlip).putBoolean("vibrate", vibrate)
-                .putBoolean("awake", awake).putBoolean("brain", brain).apply();
+                .putBoolean("awake", awake).putBoolean("brain", brain).putBoolean("sound", sound).putBoolean("flat", flat).putBoolean("arrows", drawArrows).putInt("speed", speed).putInt("control", control).apply();
         super.onPause();
     }
 
-    private void apply() {
+    void apply() {
         if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         glow.setVisibility(brain ? View.VISIBLE : View.INVISIBLE);
         board.invalidate();
     }
 
-    private void start() {
+    void start() {
         try {
             process = new ProcessBuilder(getApplicationInfo().nativeLibraryDir + "/libflyfish.so")
                     .directory(getFilesDir()).redirectErrorStream(true).start();
@@ -197,7 +362,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String await(String prefix) throws IOException {
+    String await(String prefix) throws IOException {
         String text;
         while ((text = out.readLine()) != null) {
             if (text.startsWith(prefix)) return text;
@@ -205,11 +370,11 @@ public class MainActivity extends Activity {
         throw new IOException("Engine stopped");
     }
 
-    private void fail(Exception e) {
+    void fail(Exception e) {
         runOnUiThread(() -> status.setText("Error: " + e.getMessage()));
     }
 
-    private void changed() {
+    void changed() {
         int mine = ++generation;
         hint = "";
         lit = lit && at > 0;
@@ -226,7 +391,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void refresh(int mine, String origin, List<String> shown) throws IOException {
+    void refresh(int mine, String origin, List<String> shown) throws IOException {
         String history = shown.isEmpty() ? "" : " moves " + android.text.TextUtils.join(" ", shown);
         in.println("setoption name Guard value " + level);
         in.println("setoption name NNUE value " + nnue);
@@ -241,7 +406,7 @@ public class MainActivity extends Activity {
         boolean over = !parts[2].equals("play") && !parts[2].equals("check");
         boolean latest = shown.size() == moves.size();
         boolean flyTurn = !over && latest && !finished && (mode == 2 || mode == 0 && whiteTurn != white);
-        boolean search = flyTurn || mode == 3 && !over;
+        boolean search = flyTurn || mode == 3 && !over && answer.isEmpty();
         runOnUiThread(() -> {
             fen = parts[0];
             legal = Arrays.asList(parts[1].split(" "));
@@ -250,10 +415,12 @@ public class MainActivity extends Activity {
             marks = found;
             thinking = search;
             show(whiteTurn, over, flyTurn);
+            if (latest && !shown.isEmpty() && !flyTurn) beep(shown.get(shown.size() - 1));
         });
         if (brain && !shown.isEmpty()) sense();
         if (!search) return;
-        in.println("go movetime " + TIMES[time]);
+        long left = whiteTurn ? whiteLeft : blackLeft;
+        in.println("go movetime " + (control > 0 && flyTurn ? Math.min(TIMES[time], Math.max(200, left / 25)) : TIMES[time]));
         String text, info = "";
         while ((text = out.readLine()) != null && !text.startsWith("bestmove")) {
             if (text.startsWith("info depth")) info = text;
@@ -269,7 +436,6 @@ public class MainActivity extends Activity {
                 moves.add(best);
                 at = moves.size();
                 if (vibrate) board.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 40);
                 board.slide(best);
                 changed();
             } else {
@@ -279,7 +445,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void read(String info, boolean whiteTurn) {
+    void read(String info, boolean whiteTurn) {
         String[] words = info.split(" ");
         for (int i = 0; i + 1 < words.length; i++) {
             if (words[i].equals("cp")) {
@@ -291,11 +457,17 @@ public class MainActivity extends Activity {
         line = pv < 0 ? "" : info.substring(pv + 4);
     }
 
-    private void show(boolean whiteTurn, boolean over, boolean flyTurn) {
+    void show(boolean whiteTurn, boolean over, boolean flyTurn) {
         String turn = whiteTurn ? "White" : "Black";
         String text = finished ? "Game over" : over ? state : at < moves.size() ? "Review " + at + "/" + moves.size()
                 : flyTurn ? "The fly is thinking..." : turn + " to move" + (state.equals("check") ? " (check)" : "");
-        status.setText(text + "  \u00b7  " + MODES[mode]);
+        String opening = startFen.isEmpty() ? Extras.opening(moves.subList(0, at)) : "";
+        status.setText(text + "  \u00b7  " + (opening.isEmpty() ? MODES[mode] : opening));
+        if (over && mode < 3 && at == moves.size() && !finished && !moves.isEmpty()) {
+            finished = true;
+            Extras.save(this, false);
+            over();
+        }
         int material = 0;
         for (char c : fen.split(" ")[0].toCharArray()) {
             int i = "pnbrq".indexOf(Character.toLowerCase(c));
@@ -307,7 +479,7 @@ public class MainActivity extends Activity {
         String[] names = sans.split(" ");
         for (int i = 0; i < names.length && !sans.isEmpty(); i++) {
             int ply = i + 1;
-            TextView chip = Ui.chip(this, (i % 2 == 0 ? (i / 2 + 1) + ". " : "") + names[i], ply == at);
+            TextView chip = Ui.chip(this, (i % 2 == 0 ? (i / 2 + 1) + ". " : "") + names[i] + (labels.containsKey(ply) ? labels.get(ply) : ""), ply == at);
             chip.setOnClickListener(v -> jump(ply));
             chips.addView(chip);
         }
