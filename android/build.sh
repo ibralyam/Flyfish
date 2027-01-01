@@ -17,7 +17,7 @@ else
 fi
 cp "$engine" "$work/root/lib/$abi/libflyfish.so"
 cp "$here/../LICENSE" "$work/root/assets/LICENSE.txt"
-echo "Engine and weights: github.com/cesp99/fly-chess. FlyWire data: CC BY-NC 4.0, non-commercial." > "$work/root/assets/NOTICE.txt"
+echo "Engine and weights: github.com/cesp99/fly-chess. FlyWire data: CC BY-NC 4.0, non-commercial. Pieces: cburnett and merida, GPLv2+, github.com/lichess-org/lila." > "$work/root/assets/NOTICE.txt"
 aapt2 compile --dir "$here/res" -o "$work/res.zip"
 aapt2 link -I "$jar" --manifest "$here/AndroidManifest.xml" --min-sdk-version 24 --target-sdk-version 34 \
   --version-code "${VERSION_CODE:-1}" --version-name "${VERSION_NAME:-0.3.0}" -o "$work/base.apk" "$work/res.zip"
