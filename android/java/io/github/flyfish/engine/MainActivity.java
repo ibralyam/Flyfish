@@ -682,7 +682,7 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
-    private class Board extends View {
+    class Board extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         int selected = -1;
         private int moving = -1, from = -1, dragging = -1;
@@ -691,7 +691,7 @@ public class MainActivity extends Activity {
         void slide(String move) {
             from = index(move);
             moving = index(move.substring(2));
-            android.animation.ValueAnimator run = android.animation.ValueAnimator.ofFloat(0, 1).setDuration(160);
+            android.animation.ValueAnimator run = android.animation.ValueAnimator.ofFloat(0, 1).setDuration(new int[] {1, 90, 160, 320}[speed]);
             run.addUpdateListener(a -> { progress = (float) a.getAnimatedValue(); invalidate(); });
             run.start();
         }
@@ -768,10 +768,7 @@ public class MainActivity extends Activity {
                         if (column == 0) canvas.drawText(name(s).substring(1), x + size * 0.1f, y + size * 0.22f, paint);
                     }
                     if (p != ' ' && s != dragging && !(s == moving && progress < 1)) {
-                        paint.setTextSize(size * 0.78f);
-                        paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
-                        String glyph = "\u265a\u265b\u265c\u265d\u265e\u265f".charAt("kqrbnp".indexOf(Character.toLowerCase(p))) + "\ufe0e";
-                        canvas.drawText(glyph, x + size / 2, y + size * 0.78f, paint);
+                        glyph(canvas, p, x + size / 2, y + size / 2, size);
                     }
                     if (dots && selected >= 0 && (legal.contains(name(selected) + name(s)) || legal.contains(name(selected) + name(s) + "q"))) {
                         paint.setColor(0xaae6a23c);
@@ -793,6 +790,13 @@ public class MainActivity extends Activity {
                 else canvas.drawRect(0, 0, width, getHeight() * share, paint);
             }
             if (showMarks) marks(canvas, size, left);
+            for (int[] arrow : arrows) {
+                float[] a = centre(arrow[0], size, left), b = centre(arrow[1], size, left);
+                paint.setColor(0xcc1e88e5);
+                paint.setStrokeWidth(size * 0.13f);
+                canvas.drawLine(a[0], a[1], b[0], b[1], paint);
+                canvas.drawCircle(b[0], b[1], size * 0.19f, paint);
+            }
             if (hint.length() >= 4) {
                 float[] a = centre(index(hint), size, left), b = centre(index(hint.substring(2)), size, left);
                 paint.setColor(0xcc43a047);
@@ -803,6 +807,10 @@ public class MainActivity extends Activity {
         }
 
         private void glyph(Canvas canvas, char p, float x, float y, float size) {
+            if (flat) {
+                Pieces.draw(canvas, paint, p, x - size / 2, y - size / 2, size);
+                return;
+            }
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(size * 0.78f);
             paint.setColor(Character.isUpperCase(p) ? 0xfff5efe6 : 0xff0b0b0b);
@@ -832,6 +840,19 @@ public class MainActivity extends Activity {
             boolean whiteTurn = fen.split(" ")[1].equals("w");
             boolean mine = mode == 1 || mode == 3 || mode == 0 && whiteTurn == white;
             int action = event.getAction();
+            if (drawArrows) {
+                float cell = getHeight() / 8f;
+                int x = (int) Math.floor((event.getX() - (getWidth() - getHeight()) / 2f) / cell), y = (int) (event.getY() / cell);
+                if (x < 0 || x > 7 || y < 0 || y > 7) return true;
+                if (action == MotionEvent.ACTION_DOWN) selected = square(x, y);
+                if (action == MotionEvent.ACTION_UP && selected >= 0) {
+                    if (selected != square(x, y)) arrows.add(new int[] {selected, square(x, y)});
+                    else arrows.clear();
+                    selected = -1;
+                    invalidate();
+                }
+                return true;
+            }
             if (!mine || action == MotionEvent.ACTION_CANCEL) {
                 dragging = -1;
                 invalidate();
@@ -874,7 +895,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private static class Glow extends View {
+    static class Glow extends View {
         private final Bitmap picture = Bitmap.createBitmap(420, 300, Bitmap.Config.ARGB_8888);
         private final Rect area = new Rect();
         private final Paint smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
