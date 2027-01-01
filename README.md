@@ -35,3 +35,6 @@ Every push to `main` publishes a new minor version and refreshes `latest`.
 ## License
 
 Code: MIT. FlyWire data and weights: CC BY-NC 4.0, non-commercial.
+
+Piece images: cburnett (Colin M.L. Burnett) and merida (Armando Hernandez Marroquin), GPLv2+,
+from [lichess-org/lila](https://github.com/lichess-org/lila/tree/master/public/piece). Source SVG files are there.
