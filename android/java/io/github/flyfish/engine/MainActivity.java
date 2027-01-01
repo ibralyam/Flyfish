@@ -39,7 +39,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -";
     private static final String[] MODES = {"vs Fly", "Two players", "Fly vs Fly", "Analysis"};
-    private static final int[][] THEMES = {{0xff8d7b6c, 0xff4a3b33}, {0xff7f9bb5, 0xff3d5670}, {0xff7fa06a, 0xff3f5b35}, {0xff9a9ea6, 0xff555a63}, {0xffb98590, 0xff6b3f4a}, {0xffd9c29a, 0xff9a7b4f}};
+    private static final int[][] THEMES = {{0xffc9a67c, 0xff6e4b32}, {0xff7f9bb5, 0xff3d5670}, {0xff7fa06a, 0xff3f5b35}, {0xff9a9ea6, 0xff555a63}, {0xffb98590, 0xff6b3f4a}, {0xffd9c29a, 0xff9a7b4f}};
     private static final int[] TIMES = {1000, 3000, 10000, 30000};
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final List<String> moves = new ArrayList<>();
@@ -50,7 +50,7 @@ public class MainActivity extends Activity {
     SharedPreferences saved;
     Board board;
     Glow glow;
-    TextView status, detail, info;
+    TextView status, detail;
     LinearLayout chips;
     HorizontalScrollView strip;
     float pitch = 0, touchY = 0, value = 0;
@@ -69,7 +69,8 @@ public class MainActivity extends Activity {
     final java.util.HashMap<Integer, String> labels = new java.util.HashMap<>();
     final List<int[]> arrows = new ArrayList<>();
     String answer = "";
-    boolean drawArrows = false, sound = true, flat = true;
+    boolean drawArrows = false, sound = true, autoSpin = true;
+    int pieces = 0;
     int speed = 2, control = 0;
     long whiteLeft, blackLeft, stamp;
     static final int[][] CONTROLS = {{0, 0}, {60, 0}, {180, 2}, {600, 0}};
@@ -239,6 +240,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle bundle) {
         super.onCreate(bundle);
+        Pieces.context = getApplicationContext();
         saved = getPreferences(MODE_PRIVATE);
         load();
         LinearLayout root = Ui.column(this);
@@ -279,10 +281,6 @@ public class MainActivity extends Activity {
         });
         glow.setBackgroundColor(0xff000000);
         root.addView(glow, new LinearLayout.LayoutParams(-1, 0, 1));
-        info = Ui.text(this, 12, Ui.MUTED);
-        info.setPadding(Ui.dp(this, 16), Ui.dp(this, 2), 0, Ui.dp(this, 2));
-        info.setOnClickListener(v -> spinning = !spinning);
-        root.addView(info);
         LinearLayout bar = Ui.row(this);
         bar.setBackgroundColor(Ui.CARD);
         String[][] items = {{"\u2630", "Menu"}, {"\u21c5", "Flip"}, {"\u2039", "Back"}, {"\u203a", "Next"}, {"\u21b6", "Undo"}, {"\u2726", "Hint"}};
@@ -320,7 +318,9 @@ public class MainActivity extends Activity {
         awake = saved.getBoolean("awake", false);
         brain = saved.getBoolean("brain", true);
         sound = saved.getBoolean("sound", true);
-        flat = saved.getBoolean("flat", true);
+        pieces = saved.getInt("pieces", 0);
+        Pieces.style = pieces;
+        spinning = saved.getBoolean("spin", true);
         drawArrows = saved.getBoolean("arrows", false);
         speed = saved.getInt("speed", 2);
         control = saved.getInt("control", 0);
