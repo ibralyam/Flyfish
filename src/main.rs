@@ -327,6 +327,8 @@ fn main() {
             }
             Some("ucinewgame") => { engine.hist.clear(); let (p, h) = position(&["position", "startpos"]).unwrap(); engine.set(p, h); }
             Some("position") => match position(&w) { Some((p, h)) => engine.set(p, h), None => println!("info string bad position") },
+            Some("check") => println!("check {}", if position(&["position", "fen"].iter().chain(&w[1..]).copied().collect::<Vec<_>>()).is_some() { "ok" } else { "bad" }),
+            Some("fromsan") => println!("fromsan {}", from_san(&w[1..])),
             Some("san") => println!("san {}", san(&w)),
             Some("state") => println!("{}", state(&engine.pos, &engine.hist)),
             Some("marks") => println!("{}", marks(&engine.pos)),
