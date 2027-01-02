@@ -85,6 +85,11 @@ fn favourite(nd: &Node) -> Option<&Node> {
 }
 
 fn report(root: &Node, start: Instant) {
+    let mut ranked: Vec<&Node> = root.kids.iter().filter(|k| k.n > 0).collect();
+    ranked.sort_by_key(|k| std::cmp::Reverse(k.n));
+    if !ranked.is_empty() {
+        println!("info string top {}", ranked.iter().take(3).map(|k| format!("{}:{}", uci(k.mv.as_ref().unwrap()), (k.sum / k.n as f32 * 600.0) as i32)).collect::<Vec<_>>().join(" "));
+    }
     let Some(best) = favourite(root) else { return };
     let q = if best.n > 0 { best.sum / best.n as f32 } else { 0.0 };
     let mut line = vec![];
