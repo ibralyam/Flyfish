@@ -763,7 +763,7 @@ public class MainActivity extends Activity {
             return "" + (char) ('a' + square % 8) + (char) ('1' + square / 8);
         }
 
-        private int index(String text) {
+        int index(String text) {
             return (text.charAt(1) - '1') * 8 + text.charAt(0) - 'a';
         }
 
@@ -804,6 +804,20 @@ public class MainActivity extends Activity {
                     }
                     paint.setColor(s == selected ? 0xffa8862f : colour);
                     canvas.drawRect(x, y, x + size, y + size, paint);
+                    if (pro.boardImage != null) {
+                        int w = pro.boardImage.getWidth() / 8, h = pro.boardImage.getHeight() / 8;
+                        paint.setColor(0xffffffff);
+                        canvas.drawBitmap(pro.boardImage, new Rect(column * w, row * h, (column + 1) * w, (row + 1) * h),
+                                new android.graphics.RectF(x, y, x + size, y + size), paint);
+                        if (s == selected || colour == 0xff7a6a2a || colour == 0xffb71c1c) {
+                            paint.setColor(0x88000000 | colour & 0xffffff);
+                            canvas.drawRect(x, y, x + size, y + size, paint);
+                        }
+                    }
+                    if (pro.highlights.contains(s) || pro.queued.length() > 3 && (s == index(pro.queued) || s == index(pro.queued.substring(2)))) {
+                        paint.setColor(0x77ff7043);
+                        canvas.drawRect(x, y, x + size, y + size, paint);
+                    }
                     if (coordinates && (row == 7 || column == 0)) {
                         paint.setColor(0xccffffff);
                         paint.setTextSize(size * 0.2f);
@@ -823,7 +837,7 @@ public class MainActivity extends Activity {
                 float[] a = centre(from, size, left), b = centre(moving, size, left);
                 glyph(canvas, piece(moving), a[0] + (b[0] - a[0]) * progress, a[1] + (b[1] - a[1]) * progress, size);
             }
-            if (dragging >= 0 && piece(dragging) != ' ') glyph(canvas, piece(dragging), dragX, dragY - size * 0.5f, size * 1.3f);
+            if (dragging >= 0 && piece(dragging) != ' ') glyph(canvas, piece(dragging), dragX, dragY - (pro.on("enlarge") ? size * 0.6f : 0), pro.on("enlarge") ? size * 1.6f : size);
             if (evalBar && left > 8) {
                 float share = 0.5f + (float) Math.tanh(centipawns / 400.0) / 2, width = Math.min(left - 2, size * 0.2f);
                 paint.setColor(0xff222222);
@@ -833,9 +847,16 @@ public class MainActivity extends Activity {
                 else canvas.drawRect(0, 0, width, getHeight() * share, paint);
             }
             if (showMarks) marks(canvas, size, left);
+            if (pro.on("mates")) for (String move : pro.mates.split(" ")) line(canvas, move, 0xddd50000, size, left);
+            if (pro.on("arrows") && !pro.top.isEmpty()) {
+                String[] found = pro.top.split(" ");
+                for (int i = 0; i < Math.min(found.length, pro.number("lines") == 1 ? 3 : 1); i++) {
+                    line(canvas, found[i].split(":")[0], i == 0 ? 0xcc43a047 : 0x7743a047, size, left);
+                }
+            }
             for (int[] arrow : arrows) {
                 float[] a = centre(arrow[0], size, left), b = centre(arrow[1], size, left);
-                paint.setColor(0xcc1e88e5);
+                paint.setColor(Pro.ARROWS[pro.number("arrow")]);
                 paint.setStrokeWidth(size * 0.13f);
                 canvas.drawLine(a[0], a[1], b[0], b[1], paint);
                 canvas.drawCircle(b[0], b[1], size * 0.19f, paint);
@@ -847,6 +868,29 @@ public class MainActivity extends Activity {
                 canvas.drawLine(a[0], a[1], b[0], b[1], paint);
                 canvas.drawCircle(b[0], b[1], size * 0.2f, paint);
             }
+        }
+
+        private void who(int square) {
+            String target = name(square);
+            worker.execute(() -> {
+                try {
+                    in.println("who " + target);
+                    String found = await("who ").substring(4);
+                    runOnUiThread(() -> toast(target + "  " + found));
+                } catch (IOException e) {
+                    fail(e);
+                }
+            });
+        }
+
+        private void line(Canvas canvas, String move, int colour, float size, float left) {
+            if (move.length() < 4) return;
+            float[] a = centre(index(move), size, left), b = centre(index(move.substring(2)), size, left);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(colour);
+            paint.setStrokeWidth(size * 0.11f);
+            canvas.drawLine(a[0], a[1], b[0], b[1], paint);
+            canvas.drawCircle(b[0], b[1], size * 0.17f, paint);
         }
 
         private void glyph(Canvas canvas, char p, float x, float y, float size) {
@@ -876,14 +920,35 @@ public class MainActivity extends Activity {
             boolean whiteTurn = fen.split(" ")[1].equals("w");
             boolean mine = mode == 1 || mode == 3 || mode == 0 && whiteTurn == white;
             int action = event.getAction();
+            float cell = getHeight() / 8f;
+            int cx = (int) Math.floor((event.getX() - (getWidth() - getHeight()) / 2f) / cell), cy = (int) (event.getY() / cell);
+            if (cx >= 0 && cx < 8 && cy >= 0 && cy < 8) {
+                if (action == MotionEvent.ACTION_DOWN) pressed = event.getEventTime();
+                if (action == MotionEvent.ACTION_UP && !drawArrows && dragging < 0 && event.getEventTime() - pressed > 500) {
+                    who(square(cx, cy));
+                    return true;
+                }
+                if (!mine && mode == 0 && thinking && pro.on("premove") && action == MotionEvent.ACTION_DOWN) {
+                    int target = square(cx, cy);
+                    char p = piece(target);
+                    if (p != ' ' && Character.isUpperCase(p) == white) {
+                        selected = target;
+                        pro.queued = "";
+                    } else if (selected >= 0) {
+                        pro.queued = name(selected) + name(target);
+                        selected = -1;
+                    }
+                    invalidate();
+                    return true;
+                }
+            }
             if (drawArrows) {
-                float cell = getHeight() / 8f;
                 int x = (int) Math.floor((event.getX() - (getWidth() - getHeight()) / 2f) / cell), y = (int) (event.getY() / cell);
                 if (x < 0 || x > 7 || y < 0 || y > 7) return true;
                 if (action == MotionEvent.ACTION_DOWN) selected = square(x, y);
                 if (action == MotionEvent.ACTION_UP && selected >= 0) {
                     if (selected != square(x, y)) arrows.add(new int[] {selected, square(x, y)});
-                    else arrows.clear();
+                    else if (!pro.highlights.remove(selected)) pro.highlights.add(selected);
                     selected = -1;
                     invalidate();
                 }
