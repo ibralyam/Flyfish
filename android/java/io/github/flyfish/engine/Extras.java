@@ -101,23 +101,27 @@ final class Extras {
                 () -> pick(m, "Analyse", new String[] {"Analyse this game", "Evaluation graph", "Retry my blunders"}, new Runnable[] {m::analyseGame, () -> graph(m), () -> puzzle(m)}));
         row(m, body, dialog, "edit", "Board Editor", "Set up a position", false, () -> editor(m));
         row(m, body, dialog, "box", "Games Archive", "Saved games", false,
-                () -> pick(m, "Games", new String[] {"Open archive", "Save this game", "Continue from here"}, new Runnable[] {() -> archive(m), () -> save(m, true), () -> {
+                () -> pick(m, "Games", new String[] {"Open archive", "Save this game", "Continue from here", "Resign"}, new Runnable[] {() -> archive(m), () -> save(m, true), () -> {
                     while (m.moves.size() > m.at) m.moves.remove(m.moves.size() - 1);
                     m.finished = false;
                     m.changed();
+                }, () -> {
+                    m.finished = true;
+                    m.changed();
                 }}));
         row(m, body, dialog, "target", "Openings", "Study main lines", false, () -> openings(m));
-        row(m, body, dialog, "grid", "Coordinates", "Train square names", false, () -> trainer(m));
+        row(m, body, dialog, "grid", "Coordinates", "Train square names", false, () -> Screens.trainer(m));
         row(m, body, dialog, "swap", "Import and Export", "PGN, backup, restore", false,
-                () -> pick(m, "Data", new String[] {"Import PGN", "Copy PGN", "Backup", "Restore"}, new Runnable[] {m::importPgn, () -> m.copy(m.pgn()), () -> backup(m), () -> restore(m)}));
+                () -> pick(m, "Data", new String[] {"Import PGN", "Copy PGN", "Share PGN", "Copy FEN", "Paste FEN", "Backup", "Restore"}, new Runnable[] {m::importPgn, () -> m.copy(m.pgn()), () -> m.startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, m.pgn()), "Share")), () -> m.copy(m.fen + " 0 1"), m::paste, () -> backup(m), () -> restore(m)}));
+        row(m, body, dialog, "chart", "Review and Files", "Report, variations, PGN, repertoire", false, m.pro::tools);
         View line = new View(m);
         line.setBackgroundColor(0x33ffffff);
         LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(-1, Ui.dp(m, 1));
         gap.setMargins(Ui.dp(m, 10), Ui.dp(m, 10), Ui.dp(m, 10), Ui.dp(m, 10));
         body.addView(line, gap);
-        row(m, body, dialog, "gear", "Settings", null, false, m::menu);
+        row(m, body, dialog, "gear", "Settings", null, false, () -> Screens.settings(m));
         row(m, body, dialog, "info", "About", null, false,
-                () -> message(m, "About", "FlyFish " + version(m) + "\n\nA chess engine driven by the fruit fly connectome.\nPort of cesp99/fly-chess (MIT).\nData: FlyWire, CC BY-NC 4.0, non-commercial.\nPieces: cburnett by Colin M.L. Burnett and merida by Armando Hernandez Marroquin, GPLv2+, via lichess."));
+                () -> message(m, "About", "FlyFish " + version(m) + "\n\nA chess engine driven by the fruit fly connectome.\nCopyright (c) 2027 ibralyam (MIT).\nBased on cesp99/fly-chess (MIT, Carlo Esposito).\nData: FlyWire, CC BY-NC 4.0, non-commercial.\nPieces: cburnett by Colin M.L. Burnett and merida by Armando Hernandez Marroquin, GPLv2+, via lichess."));
         row(m, body, dialog, "mail", "Feedback", null, false,
                 () -> m.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/ibralyam/Flyfish/issues"))));
         ScrollView scroll = new ScrollView(m);
@@ -271,8 +275,12 @@ final class Extras {
 
     static void restore(MainActivity m) {
         ClipData clip = ((ClipboardManager) m.getSystemService(Context.CLIPBOARD_SERVICE)).getPrimaryClip();
+        restore(m, clip == null ? "" : String.valueOf(clip.getItemAt(0).getText()));
+    }
+
+    static void restore(MainActivity m, String text) {
         try {
-            JSONObject in = new JSONObject(String.valueOf(clip.getItemAt(0).getText()));
+            JSONObject in = new JSONObject(text);
             SharedPreferences.Editor edit = m.saved.edit();
             for (java.util.Iterator<String> keys = in.keys(); keys.hasNext(); ) {
                 String key = keys.next();
@@ -427,49 +435,30 @@ final class Extras {
         }
     }
 
-    static void trainer(MainActivity m) {
-        Random random = new Random();
-        int[] state = {random.nextInt(64), 0, 0};
-        View view = new View(m) {
-            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-            @Override
-            protected void onDraw(Canvas c) {
-                float size = getWidth() / 8f;
-                for (int i = 0; i < 64; i++) {
-                    paint.setColor((i / 8 + i % 8) % 2 == 0 ? 0xff8d7b6c : 0xff4a3b33);
-                    c.drawRect(i % 8 * size, i / 8 * size, (i % 8 + 1) * size, (i / 8 + 1) * size, paint);
-                }
-                paint.setColor(0xffffffff);
-                paint.setTextSize(size);
-                paint.setTextAlign(Paint.Align.CENTER);
-                c.drawText("" + (char) ('a' + state[0] % 8) + (state[0] / 8 + 1) + "   " + state[1] + "/" + state[2], getWidth() / 2f, size * 9.2f, paint);
-            }
-
-            @Override
-            public boolean onTouchEvent(MotionEvent e) {
-                float size = getWidth() / 8f;
-                if (e.getAction() != MotionEvent.ACTION_DOWN || e.getY() >= size * 8) return true;
-                int picked = (7 - (int) (e.getY() / size)) * 8 + (int) (e.getX() / size);
-                if (picked == state[0]) state[1]++;
-                state[2]++;
-                state[0] = random.nextInt(64);
-                invalidate();
-                return true;
-            }
-        };
-        view.setMinimumHeight(m.getResources().getDisplayMetrics().widthPixels);
-        new AlertDialog.Builder(m).setTitle("Tap the square").setView(view).setPositiveButton("Done", null).show();
-    }
 }
 
 final class Pieces {
     private static final Path PATH = new Path();
     private static final Bitmap[] CACHE = new Bitmap[24];
+    private static final Bitmap[] MINE = new Bitmap[12];
     static Context context;
     static int style;
 
+    static void reset() {
+        java.util.Arrays.fill(MINE, null);
+    }
+
     static void draw(Canvas c, Paint paint, char piece, float x, float y, float size) {
+        java.io.File own = new java.io.File(context.getFilesDir(), "set_" + (Character.isUpperCase(piece) ? "w" : "b") + Character.toLowerCase(piece));
+        if (own.exists()) {
+            int at = (Character.isUpperCase(piece) ? 0 : 6) + "kqrbnp".indexOf(Character.toLowerCase(piece));
+            if (MINE[at] == null) MINE[at] = BitmapFactory.decodeFile(own.getPath());
+            if (MINE[at] != null) {
+                paint.setColor(0xffffffff);
+                c.drawBitmap(MINE[at], null, new Rect((int) x, (int) y, (int) (x + size), (int) (y + size)), paint);
+                return;
+            }
+        }
         if (style < 2) {
             int kind = "kqrbnp".indexOf(Character.toLowerCase(piece));
             int slot = style * 12 + (Character.isUpperCase(piece) ? 0 : 6) + kind;
