@@ -572,6 +572,8 @@ public class MainActivity extends Activity {
             if (fen.split(" ")[1].equals("w")) whiteLeft += CONTROLS[control][1] * 1000L;
             else blackLeft += CONTROLS[control][1] * 1000L;
         }
+        if (!pro.drills(move)) return;
+        pro.branch(at);
         while (moves.size() > at) moves.remove(moves.size() - 1);
         arrows.clear();
         evals.keySet().removeIf(k -> k > at);
@@ -593,7 +595,7 @@ public class MainActivity extends Activity {
             try {
                 in.println("go movetime " + TIMES[time]);
                 String text, info = "";
-                while ((text = out.readLine()) != null && !text.startsWith("bestmove")) {
+                while ((text = next()) != null && !text.startsWith("bestmove")) {
                     if (text.startsWith("info depth")) info = text;
                 }
                 if (text == null) return;
@@ -618,24 +620,33 @@ public class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 in.println("glow " + a + " " + b + " " + c);
-                if (await("glow ").endsWith("ok")) {
-                    byte[] raw = new byte[420 * 300 * 3];
-                    try (DataInputStream file = new DataInputStream(new FileInputStream(new File(getFilesDir(), "glow.raw")))) {
-                        file.readFully(raw);
-                    }
-                    int[] pixels = new int[420 * 300];
-                    for (int i = 0; i < pixels.length; i++) {
-                        pixels[i] = 0xff000000 | (raw[i * 3] & 255) << 16 | (raw[i * 3 + 1] & 255) << 8 | (raw[i * 3 + 2] & 255);
-                    }
-                    runOnUiThread(() -> {
-                        glow.show(pixels);
-                    });
-                }
+                await("glow ");
             } catch (IOException e) {
                 fail(e);
             }
             runOnUiThread(() -> drawing = false);
         });
+    }
+
+    String next() throws IOException {
+        String text = out.readLine();
+        if (text != null && text.startsWith("glow ")) {
+            if (text.endsWith("ok")) picture();
+            drawing = false;
+        }
+        return text;
+    }
+
+    void picture() throws IOException {
+        byte[] raw = new byte[420 * 300 * 3];
+        try (DataInputStream file = new DataInputStream(new FileInputStream(new File(getFilesDir(), "glow.raw")))) {
+            file.readFully(raw);
+        }
+        int[] pixels = new int[420 * 300];
+        for (int i = 0; i < pixels.length; i++) {
+            pixels[i] = 0xff000000 | (raw[i * 3] & 255) << 16 | (raw[i * 3 + 1] & 255) << 8 | (raw[i * 3 + 2] & 255);
+        }
+        runOnUiThread(() -> glow.show(pixels));
     }
 
     void sense() throws IOException {
@@ -656,6 +667,8 @@ public class MainActivity extends Activity {
         for (int i = 0; i < names.length && !sans.isEmpty(); i++) {
             if (i % 2 == 0) text.append(i / 2 + 1).append(". ");
             text.append(names[i]).append(' ');
+            String note = pro.comments.get(i + 1);
+            if (note != null && !note.isEmpty()) text.append('{').append(note).append("} ");
         }
         return text.toString();
     }
@@ -699,30 +712,9 @@ public class MainActivity extends Activity {
         sheet.show();
     }
 
-    void menu() {
-        Ui.Sheet sheet = new Ui.Sheet(this, "Menu");
-        sheet.toggle(hasNetwork ? "NNUE" : "NNUE (not built in)", nnue, on -> nnue = on);
-        sheet.toggle("Board marks", showMarks, on -> showMarks = on);
-        sheet.toggle("Evaluation bar", evalBar, on -> evalBar = on);
-        sheet.toggle("Engine line", showLine, on -> showLine = on);
-        sheet.toggle("Legal move dots", dots, on -> dots = on);
-        sheet.toggle("Coordinates", coordinates, on -> coordinates = on);
-        sheet.toggle("Auto flip for two players", autoFlip, on -> autoFlip = on);
-        sheet.toggle("Vibration", vibrate, on -> vibrate = on);
-        sheet.toggle("Keep screen on", awake, on -> awake = on);
-        sheet.toggle("Brain view", brain, on -> brain = on);
-        sheet.toggle("Sounds", sound, on -> sound = on);
-        sheet.choose("Pieces", new String[] {"Classic", "Merida", "Flat"}, pieces, i -> { pieces = i; Pieces.style = i; });
-        sheet.toggle("Auto rotate brain", spinning, on -> spinning = on);
-        sheet.toggle("Draw arrows by dragging", drawArrows, on -> { drawArrows = on; arrows.clear(); });
-        sheet.choose("Board colour", new String[] {"Wood", "Blue", "Green", "Grey", "Rose", "Sand"}, theme, i -> theme = i);
-        sheet.choose("Animation", new String[] {"Off", "Fast", "Normal", "Slow"}, speed, i -> speed = i);
-        sheet.button("Copy FEN", () -> copy(fen + " 0 1"));
-        sheet.button("Paste FEN", this::paste);
-        sheet.button("Share PGN", () -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, pgn()), "Share")));
-        sheet.button("Resign", () -> { finished = true; changed(); });
-        sheet.closing(() -> { apply(); changed(); });
-        sheet.show();
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        pro.result(code, result, data);
     }
 
     @Override
@@ -737,6 +729,7 @@ public class MainActivity extends Activity {
         int selected = -1;
         private int moving = -1, from = -1, dragging = -1;
         private float progress = 1, dragX, dragY;
+        private long pressed;
 
         void slide(String move) {
             from = index(move);
