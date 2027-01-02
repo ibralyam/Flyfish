@@ -169,6 +169,7 @@ impl Engine {
                     "quit" => { alive = false; break; }
                     "ponderhit" => { waiting = false; start = Instant::now(); }
                     "isready" => println!("readyok"),
+                    other if other.starts_with("glow") => glow(brain, &other.split_whitespace().collect::<Vec<_>>()),
                     _ => {}
                 },
                 Err(TryRecvError::Disconnected) => break,
@@ -280,6 +281,29 @@ fn from_san(words: &[&str]) -> String {
         p.play_unchecked(&m);
     }
     out.join(" ")
+}
+
+fn glow(b: &Brain, w: &[&str]) {
+    let number = |i: usize| w.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+    let saved = std::fs::write("glow.raw", b.glow(number(1), number(2), number(3) as usize));
+    println!("glow {}", if saved.is_ok() { "ok" } else { "fail" });
+}
+
+fn who(p: &Chess, name: &str) -> String {
+    let Ok(square) = name.parse::<Square>() else { return String::new() };
+    let list = |c: Color| p.board().attacks_to(square, c, p.board().occupied()).into_iter()
+        .map(|s| format!("{}{s}", p.board().role_at(s).map_or(String::new(), |r| r.upper_char().to_string()))).collect::<Vec<_>>().join(" ");
+    let owner = p.board().color_at(square).unwrap_or(p.turn());
+    format!("attacked by [{}] defended by [{}]", list(!owner), list(owner))
+}
+
+fn threats(p: &Chess) -> String {
+    let Ok(other) = p.clone().swap_turn() else { return String::new() };
+    other.legal_moves().iter().filter(|m| {
+        let mut next = other.clone();
+        next.play_unchecked(m);
+        next.is_checkmate()
+    }).map(uci).collect::<Vec<_>>().join(" ")
 }
 
 fn main() {
